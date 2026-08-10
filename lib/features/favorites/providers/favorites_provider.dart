@@ -3,16 +3,18 @@ import '../../../core/models/channel.dart';
 import '../../../core/services/service_locator.dart';
 
 class FavoritesProvider extends ChangeNotifier {
+  static const String _favoritesTable = 'favorite_items';
+
   List<Channel> _favorites = [];
   bool _isLoading = false;
   String? _error;
   int? _activePlaylistId;
+  bool _storageReady = false;
 
   // Getters
   List<Channel> get favorites => _favorites;
   bool get isLoading => _isLoading;
   String? get error => _error;
-
   int get count => _favorites.length;
 
   // Set active playlist ID
@@ -23,14 +25,131 @@ class FavoritesProvider extends ChangeNotifier {
     }
   }
 
-  // Load favorites from database for current active playlist
+  /// Ensure the new playlist-scoped favorite storage exists and migrate
+  /// existing favorites once. The legacy favorites table is intentionally
+  /// left untouched because older playlist refresh code still references it.
+  Future<void> _ensureStorage() async {
+    if (_storageReady) return;
+
+    final db = ServiceLocator.database.db;
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS favorite_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        playlist_id INTEGER NOT NULL,
+        channel_key TEXT NOT NULL,
+        channel_name TEXT NOT NULL,
+        channel_url TEXT NOT NULL,
+        position INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        UNIQUE(playlist_id, channel_key)
+      )
+    ''');
+    await db.execute('''
+      CREATE INDEX IF NOT EXISTS idx_favorite_items_playlist
+      ON favorite_items(playlist_id, position)
+    ''');
+
+    // Migrate legacy channel-id based favorites. Because the new table does
+    // not reference channels.id, playlist refreshes can no longer delete the
+    // user's favorites when channels are rebuilt.
+    try {
+      final legacy = await db.rawQuery('''
+        SELECT f.position, f.created_at,
+               c.playlist_id, c.name, c.url, c.sources
+        FROM favorites f
+        INNER JOIN channels c ON c.id = f.channel_id
+        ORDER BY c.playlist_id, f.position, f.created_at
+      ''');
+
+      for (final row in legacy) {
+        final playlistId = row['playlist_id'] as int;
+        final name = row['name'] as String;
+        final url = row['url'] as String;
+        final sources = _parseSources(row['sources'] as String?, url);
+        final key = _channelKey(name, sources);
+
+        await db.rawInsert('''
+          INSERT OR IGNORE INTO favorite_items
+            (playlist_id, channel_key, channel_name, channel_url, position, created_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+        ''', [
+          playlistId,
+          key,
+          name,
+          url,
+          row['position'] as int? ?? 0,
+          row['created_at'] as int? ?? DateTime.now().millisecondsSinceEpoch,
+        ]);
+      }
+    } catch (e) {
+      // A brand-new database has no legacy favorites table until v8 creates it;
+      // keep the new storage usable even if migration is not applicable.
+      ServiceLocator.log.d('迁移旧收藏记录失败（可忽略）: $e');
+    }
+
+    _storageReady = true;
+  }
+
+  List<String> _parseSources(String? rawSources, String fallbackUrl) {
+    if (rawSources == null || rawSources.isEmpty) return [fallbackUrl];
+    final sources = rawSources
+        .split('|||')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    return sources.isEmpty ? [fallbackUrl] : sources;
+  }
+
+  String _canonicalUrl(String value) {
+    final raw = value.trim();
+    if (raw.isEmpty) return raw;
+
+    try {
+      final uri = Uri.parse(raw);
+      if (uri.scheme.isEmpty || uri.host.isEmpty) return raw;
+      return uri
+          .replace(
+            scheme: uri.scheme.toLowerCase(),
+            host: uri.host.toLowerCase(),
+            query: null,
+            fragment: null,
+          )
+          .toString();
+    } catch (_) {
+      return raw;
+    }
+  }
+
+  String _normalizeName(String value) {
+    return value.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+  }
+
+  /// Stable business identity for a channel. It deliberately does not use
+  /// channels.id, because that value changes when a playlist is rebuilt.
+  String _channelKey(String name, List<String> sources) {
+    final normalizedSources = sources
+        .map(_canonicalUrl)
+        .where((e) => e.isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort();
+
+    return '${_normalizeName(name)}|${normalizedSources.join('|')}';
+  }
+
+  String _channelKeyFor(Channel channel) {
+    return _channelKey(channel.name, channel.sources);
+  }
+
+  // Load favorites for the current active playlist.
   Future<void> loadFavorites() async {
     _isLoading = true;
     _error = null;
     notifyListeners();
 
     try {
-      // 首先获取当前激活的播放列表ID（如果未设置）
+      await _ensureStorage();
+
       if (_activePlaylistId == null) {
         final playlistResult = await ServiceLocator.database.query(
           'playlists',
@@ -41,9 +160,7 @@ class FavoritesProvider extends ChangeNotifier {
 
         if (playlistResult.isNotEmpty) {
           _activePlaylistId = playlistResult.first['id'] as int;
-          ServiceLocator.log.d('自动获取激活的播放列表ID: $_activePlaylistId');
         } else {
-          ServiceLocator.log.d('没有找到激活的播放列表');
           _favorites = [];
           _isLoading = false;
           notifyListeners();
@@ -51,20 +168,34 @@ class FavoritesProvider extends ChangeNotifier {
         }
       }
 
-      ServiceLocator.log.d('加载播放列表 $_activePlaylistId 的收藏夹');
+      final playlistId = _activePlaylistId!;
+      ServiceLocator.log.d('加载播放列表 $playlistId 的收藏夹');
 
-      // 只加载当前激活播放列表的收藏夹
-      final results = await ServiceLocator.database.rawQuery('''
-        SELECT c.* FROM channels c
-        INNER JOIN favorites f ON c.id = f.channel_id
-        WHERE c.is_active = 1 AND c.playlist_id = ?
-        ORDER BY f.position ASC, f.created_at DESC
-      ''', [_activePlaylistId]);
+      final favoriteRows = await ServiceLocator.database.rawQuery('''
+        SELECT channel_key, position, created_at
+        FROM $_favoritesTable
+        WHERE playlist_id = ?
+        ORDER BY position ASC, created_at DESC
+      ''', [playlistId]);
 
-      _favorites = results.map((r) {
-        final channel = Channel.fromMap(r);
-        return channel.copyWith(isFavorite: true);
-      }).toList();
+      final channelRows = await ServiceLocator.database.rawQuery('''
+        SELECT * FROM channels
+        WHERE is_active = 1 AND playlist_id = ?
+      ''', [playlistId]);
+
+      final channelsByKey = <String, Channel>{};
+      for (final row in channelRows) {
+        final channel = Channel.fromMap(row);
+        channelsByKey.putIfAbsent(_channelKeyFor(channel), () => channel);
+      }
+
+      _favorites = <Channel>[];
+      for (final row in favoriteRows) {
+        final channel = channelsByKey[row['channel_key'] as String];
+        if (channel != null) {
+          _favorites.add(channel.copyWith(isFavorite: true));
+        }
+      }
 
       ServiceLocator.log.d('加载了 ${_favorites.length} 个收藏频道');
       _error = null;
@@ -78,33 +209,53 @@ class FavoritesProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  // Check if a channel is favorited
+  // Check if a channel is favorited in the current playlist.
   bool isFavorite(int channelId) {
     return _favorites.any((c) => c.id == channelId);
   }
 
-  // Add a channel to favorites
+  // Add a channel to the current playlist's favorites.
   Future<bool> addFavorite(Channel channel) async {
     if (channel.id == null) return false;
 
     try {
-      // Get the next position
-      final positionResult = await ServiceLocator.database.rawQuery(
-        'SELECT MAX(position) as max_pos FROM favorites',
-      );
-      final nextPosition = (positionResult.first['max_pos'] as int? ?? 0) + 1;
+      await _ensureStorage();
+      final playlistId = channel.playlistId;
+      _activePlaylistId ??= playlistId;
 
-      // Insert favorite
-      await ServiceLocator.database.insert('favorites', {
-        'channel_id': channel.id,
+      if (_activePlaylistId != playlistId) {
+        ServiceLocator.log.w(
+          '拒绝跨播放列表添加收藏: active=$_activePlaylistId, channel=$playlistId');
+        return false;
+      }
+
+      final key = _channelKeyFor(channel);
+      final exists = await ServiceLocator.database.rawQuery('''
+        SELECT id FROM $_favoritesTable
+        WHERE playlist_id = ? AND channel_key = ?
+        LIMIT 1
+      ''', [playlistId, key]);
+
+      if (exists.isNotEmpty) return true;
+
+      final positionResult = await ServiceLocator.database.rawQuery('''
+        SELECT COALESCE(MAX(position), -1) AS max_pos
+        FROM $_favoritesTable
+        WHERE playlist_id = ?
+      ''', [playlistId]);
+      final nextPosition = (positionResult.first['max_pos'] as int? ?? -1) + 1;
+
+      await ServiceLocator.database.insert(_favoritesTable, {
+        'playlist_id': playlistId,
+        'channel_key': key,
+        'channel_name': channel.name,
+        'channel_url': channel.url,
         'position': nextPosition,
         'created_at': DateTime.now().millisecondsSinceEpoch,
       });
 
-      // Update local list
       _favorites.add(channel.copyWith(isFavorite: true));
       notifyListeners();
-
       return true;
     } catch (e) {
       _error = 'Failed to add favorite: $e';
@@ -113,18 +264,22 @@ class FavoritesProvider extends ChangeNotifier {
     }
   }
 
-  // Remove a channel from favorites
+  // Remove a channel from the current playlist's favorites.
   Future<bool> removeFavorite(int channelId) async {
     try {
+      await _ensureStorage();
+      final channel = _favorites.where((c) => c.id == channelId).firstOrNull;
+      if (channel == null) return false;
+
+      final key = _channelKeyFor(channel);
       await ServiceLocator.database.delete(
-        'favorites',
-        where: 'channel_id = ?',
-        whereArgs: [channelId],
+        _favoritesTable,
+        where: 'playlist_id = ? AND channel_key = ?',
+        whereArgs: [_activePlaylistId, key],
       );
 
       _favorites.removeWhere((c) => c.id == channelId);
       notifyListeners();
-
       return true;
     } catch (e) {
       _error = 'Failed to remove favorite: $e';
@@ -133,41 +288,33 @@ class FavoritesProvider extends ChangeNotifier {
     }
   }
 
-  // Toggle favorite status
+  // Toggle favorite status.
   Future<bool> toggleFavorite(Channel channel) async {
     if (channel.id == null) {
       ServiceLocator.log.d('收藏切换失败: 频道ID为空 - ${channel.name}');
       return false;
     }
 
-    ServiceLocator.log.d('收藏切换: 频道=${channel.name}, ID=${channel.id}, 当前状态=${isFavorite(channel.id!)}');
-
     if (isFavorite(channel.id!)) {
-      final success = await removeFavorite(channel.id!);
-      ServiceLocator.log.d('移除收藏${success ? "成功" : "失败"}');
-      return success;
-    } else {
-      final success = await addFavorite(channel);
-      ServiceLocator.log.d('添加收藏${success ? "成功" : "失败"}');
-      return success;
+      return removeFavorite(channel.id!);
     }
+    return addFavorite(channel);
   }
 
-  // Reorder favorites
+  // Reorder favorites within the current playlist only.
   Future<void> reorderFavorites(int oldIndex, int newIndex) async {
     if (oldIndex == newIndex) return;
 
     final channel = _favorites.removeAt(oldIndex);
     _favorites.insert(newIndex > oldIndex ? newIndex - 1 : newIndex, channel);
 
-    // Update positions in database
     try {
       for (int i = 0; i < _favorites.length; i++) {
         await ServiceLocator.database.update(
-          'favorites',
+          _favoritesTable,
           {'position': i},
-          where: 'channel_id = ?',
-          whereArgs: [_favorites[i].id],
+          where: 'playlist_id = ? AND channel_key = ?',
+          whereArgs: [_activePlaylistId, _channelKeyFor(_favorites[i])],
         );
       }
     } catch (e) {
@@ -177,10 +324,20 @@ class FavoritesProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  // Clear all favorites
+  // Clear favorites for the current playlist only.
   Future<void> clearFavorites() async {
     try {
-      await ServiceLocator.database.delete('favorites');
+      await _ensureStorage();
+      if (_activePlaylistId == null) {
+        await loadFavorites();
+        return;
+      }
+
+      await ServiceLocator.database.delete(
+        _favoritesTable,
+        where: 'playlist_id = ?',
+        whereArgs: [_activePlaylistId],
+      );
       _favorites.clear();
       notifyListeners();
     } catch (e) {
