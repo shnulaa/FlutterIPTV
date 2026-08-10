@@ -56,12 +56,15 @@ class FavoritesProvider extends ChangeNotifier {
         ORDER BY c.playlist_id, f.position, f.created_at
       ''');
 
+      final nextPositions = <int, int>{};
       for (final row in legacy) {
         final playlistId = row['playlist_id'] as int;
         final name = row['name'] as String;
         final url = row['url'] as String;
         final sources = _parseSources(row['sources'] as String?, url);
         final key = _channelKey(name, sources);
+        final position = nextPositions[playlistId] ?? 0;
+        nextPositions[playlistId] = position + 1;
 
         await db.rawInsert('''
           INSERT OR IGNORE INTO favorite_items
@@ -72,7 +75,7 @@ class FavoritesProvider extends ChangeNotifier {
           key,
           name,
           url,
-          row['position'] as int? ?? 0,
+          position,
           row['created_at'] as int? ?? DateTime.now().millisecondsSinceEpoch,
         ]);
       }
@@ -134,6 +137,10 @@ class FavoritesProvider extends ChangeNotifier {
     return _channelKey(channel.name, channel.sources);
   }
 
+  String _legacyChannelKey(Channel channel) {
+    return '${_normalizeName(channel.name)}|${_canonicalUrl(channel.url)}';
+  }
+
   Future<void> loadFavorites() async {
     _isLoading = true;
     _error = null;
@@ -162,7 +169,7 @@ class FavoritesProvider extends ChangeNotifier {
 
       final playlistId = _activePlaylistId!;
       final favoriteRows = await ServiceLocator.database.rawQuery('''
-        SELECT channel_key, position, created_at
+        SELECT channel_key, channel_name, channel_url, position, created_at
         FROM $_favoritesTable
         WHERE playlist_id = ?
         ORDER BY position ASC, created_at DESC
@@ -174,14 +181,48 @@ class FavoritesProvider extends ChangeNotifier {
       ''', [playlistId]);
 
       final channelsByKey = <String, Channel>{};
+      final channelsByLegacyKey = <String, Channel>{};
+      final uniqueChannelsByName = <String, Channel>{};
+      final duplicateNames = <String>{};
+
       for (final row in channelRows) {
         final channel = Channel.fromMap(row);
         channelsByKey.putIfAbsent(_channelKeyFor(channel), () => channel);
+        channelsByLegacyKey.putIfAbsent(_legacyChannelKey(channel), () => channel);
+
+        final nameKey = _normalizeName(channel.name);
+        if (uniqueChannelsByName.containsKey(nameKey)) {
+          duplicateNames.add(nameKey);
+        } else {
+          uniqueChannelsByName[nameKey] = channel;
+        }
+      }
+      for (final duplicateName in duplicateNames) {
+        uniqueChannelsByName.remove(duplicateName);
       }
 
       _favorites = <Channel>[];
       for (final row in favoriteRows) {
-        final channel = channelsByKey[row['channel_key'] as String];
+        final storedKey = row['channel_key'] as String;
+        final storedName = row['channel_name'] as String? ?? '';
+        final storedUrl = row['channel_url'] as String? ?? '';
+
+        // Primary match: stable identity including all sources.
+        Channel? channel = channelsByKey[storedKey];
+
+        // Fallback: name + canonical primary URL. This handles playlists that
+        // keep the same channel but change their source list composition.
+        if (channel == null && storedName.isNotEmpty && storedUrl.isNotEmpty) {
+          channel = channelsByLegacyKey[
+            '${_normalizeName(storedName)}|${_canonicalUrl(storedUrl)}'
+          ];
+        }
+
+        // Last-resort fallback only when the name is unique in this playlist.
+        if (channel == null && storedName.isNotEmpty) {
+          channel = uniqueChannelsByName[_normalizeName(storedName)];
+        }
+
         if (channel != null) {
           _favorites.add(channel.copyWith(isFavorite: true));
         }
