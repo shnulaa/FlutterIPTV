@@ -16,11 +16,16 @@ class FavoritesProvider extends ChangeNotifier {
   String? get error => _error;
   int get count => _favorites.length;
 
+  /// Only changes the selected playlist here. PlaylistProvider owns the
+  /// selection event and calls loadFavorites() after the database active flag
+  /// and channel list have been updated.
   void setActivePlaylistId(int playlistId) {
-    if (_activePlaylistId != playlistId) {
-      _activePlaylistId = playlistId;
-      ServiceLocator.log.d('设置激活的播放列表ID: $playlistId');
-    }
+    if (_activePlaylistId == playlistId) return;
+    _activePlaylistId = playlistId;
+    _favorites = [];
+    _error = null;
+    ServiceLocator.log.d('设置激活的播放列表ID: $playlistId');
+    notifyListeners();
   }
 
   Future<void> _ensureStorage() async {
@@ -44,9 +49,16 @@ class FavoritesProvider extends ChangeNotifier {
       ON favorite_items(playlist_id, position)
     ''');
 
-    // One-time migration from the old channel-id based favorites table.
-    // The new table has no foreign key to channels.id, so rebuilding a
-    // playlist cannot delete the user's favorites.
+    // Remove favorites belonging to playlists that no longer exist.
+    // This also prevents deleted playlists from leaving orphaned records.
+    await db.delete(
+      _favoritesTable,
+      where: 'playlist_id NOT IN (SELECT id FROM playlists)',
+    );
+
+    // Migrate legacy channel-id based favorites once. Migration is considered
+    // successful only when every legacy row has been processed; otherwise the
+    // old table is deliberately retained to avoid data loss.
     try {
       final legacy = await db.rawQuery('''
         SELECT f.position, f.created_at,
@@ -57,6 +69,8 @@ class FavoritesProvider extends ChangeNotifier {
       ''');
 
       final nextPositions = <int, int>{};
+      var migrationSucceeded = true;
+
       for (final row in legacy) {
         final playlistId = row['playlist_id'] as int;
         final name = row['name'] as String;
@@ -66,25 +80,35 @@ class FavoritesProvider extends ChangeNotifier {
         final position = nextPositions[playlistId] ?? 0;
         nextPositions[playlistId] = position + 1;
 
-        await db.rawInsert('''
-          INSERT OR IGNORE INTO favorite_items
-            (playlist_id, channel_key, channel_name, channel_url, position, created_at)
-          VALUES (?, ?, ?, ?, ?, ?)
-        ''', [
-          playlistId,
-          key,
-          name,
-          url,
-          position,
-          row['created_at'] as int? ?? DateTime.now().millisecondsSinceEpoch,
-        ]);
+        try {
+          await db.rawInsert('''
+            INSERT OR IGNORE INTO favorite_items
+              (playlist_id, channel_key, channel_name, channel_url, position, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+          ''', [
+            playlistId,
+            key,
+            name,
+            url,
+            position,
+            row['created_at'] as int? ?? DateTime.now().millisecondsSinceEpoch,
+          ]);
+        } catch (e) {
+          migrationSucceeded = false;
+          ServiceLocator.log.e('迁移收藏记录失败: $name', error: e);
+          break;
+        }
       }
 
-      // Prevent deleted favorites from being resurrected by a later migration.
-      // The new provider no longer writes to the legacy table.
-      await db.delete('favorites');
+      if (migrationSucceeded) {
+        await db.delete('favorites');
+      } else {
+        ServiceLocator.log.w('收藏迁移未完成，保留旧 favorites 表以避免数据丢失');
+      }
     } catch (e) {
-      ServiceLocator.log.d('迁移旧收藏记录失败（可忽略）: $e');
+      // A fresh database may not have the legacy table yet. In that case the
+      // new storage remains fully usable and no destructive action is taken.
+      ServiceLocator.log.d('迁移旧收藏记录未执行: $e');
     }
 
     _storageReady = true;
@@ -201,33 +225,34 @@ class FavoritesProvider extends ChangeNotifier {
         uniqueChannelsByName.remove(duplicateName);
       }
 
-      _favorites = <Channel>[];
+      final resolved = <Channel>[];
+      final resolvedKeys = <String>{};
       for (final row in favoriteRows) {
         final storedKey = row['channel_key'] as String;
         final storedName = row['channel_name'] as String? ?? '';
         final storedUrl = row['channel_url'] as String? ?? '';
 
-        // Primary match: stable identity including all sources.
         Channel? channel = channelsByKey[storedKey];
 
-        // Fallback: name + canonical primary URL. This handles playlists that
-        // keep the same channel but change their source list composition.
         if (channel == null && storedName.isNotEmpty && storedUrl.isNotEmpty) {
           channel = channelsByLegacyKey[
             '${_normalizeName(storedName)}|${_canonicalUrl(storedUrl)}'
           ];
         }
 
-        // Last-resort fallback only when the name is unique in this playlist.
         if (channel == null && storedName.isNotEmpty) {
           channel = uniqueChannelsByName[_normalizeName(storedName)];
         }
 
         if (channel != null) {
-          _favorites.add(channel.copyWith(isFavorite: true));
+          final resolvedKey = _channelKeyFor(channel);
+          if (resolvedKeys.add(resolvedKey)) {
+            resolved.add(channel.copyWith(isFavorite: true));
+          }
         }
       }
 
+      _favorites = resolved;
       _error = null;
       ServiceLocator.log.d('加载了 ${_favorites.length} 个收藏频道');
     } catch (e) {
