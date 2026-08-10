@@ -31,26 +31,11 @@ class FavoritesProvider extends ChangeNotifier {
   Future<void> _ensureStorage() async {
     if (_storageReady) return;
 
+    // Schema creation/migration is owned by DatabaseHelper. This method only
+    // performs the one-time data migration from the legacy favorites table.
     final db = ServiceLocator.database.db;
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS favorite_items (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        playlist_id INTEGER NOT NULL,
-        channel_key TEXT NOT NULL,
-        channel_name TEXT NOT NULL,
-        channel_url TEXT NOT NULL,
-        position INTEGER NOT NULL DEFAULT 0,
-        created_at INTEGER NOT NULL,
-        UNIQUE(playlist_id, channel_key)
-      )
-    ''');
-    await db.execute('''
-      CREATE INDEX IF NOT EXISTS idx_favorite_items_playlist
-      ON favorite_items(playlist_id, position)
-    ''');
 
     // Remove favorites belonging to playlists that no longer exist.
-    // This also prevents deleted playlists from leaving orphaned records.
     await db.delete(
       _favoritesTable,
       where: 'playlist_id NOT IN (SELECT id FROM playlists)',
