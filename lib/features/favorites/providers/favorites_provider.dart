@@ -44,8 +44,9 @@ class FavoritesProvider extends ChangeNotifier {
       ON favorite_items(playlist_id, position)
     ''');
 
-    // Migrate legacy channel-id based favorites once. The new table does not
-    // reference channels.id, so rebuilding a playlist cannot delete favorites.
+    // One-time migration from the old channel-id based favorites table.
+    // The new table has no foreign key to channels.id, so rebuilding a
+    // playlist cannot delete the user's favorites.
     try {
       final legacy = await db.rawQuery('''
         SELECT f.position, f.created_at,
@@ -75,6 +76,10 @@ class FavoritesProvider extends ChangeNotifier {
           row['created_at'] as int? ?? DateTime.now().millisecondsSinceEpoch,
         ]);
       }
+
+      // Prevent deleted favorites from being resurrected by a later migration.
+      // The new provider no longer writes to the legacy table.
+      await db.delete('favorites');
     } catch (e) {
       ServiceLocator.log.d('迁移旧收藏记录失败（可忽略）: $e');
     }
