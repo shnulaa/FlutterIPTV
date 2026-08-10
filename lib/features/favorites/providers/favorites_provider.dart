@@ -11,13 +11,11 @@ class FavoritesProvider extends ChangeNotifier {
   int? _activePlaylistId;
   bool _storageReady = false;
 
-  // Getters
   List<Channel> get favorites => _favorites;
   bool get isLoading => _isLoading;
   String? get error => _error;
   int get count => _favorites.length;
 
-  // Set active playlist ID
   void setActivePlaylistId(int playlistId) {
     if (_activePlaylistId != playlistId) {
       _activePlaylistId = playlistId;
@@ -25,9 +23,6 @@ class FavoritesProvider extends ChangeNotifier {
     }
   }
 
-  /// Ensure the new playlist-scoped favorite storage exists and migrate
-  /// existing favorites once. The legacy favorites table is intentionally
-  /// left untouched because older playlist refresh code still references it.
   Future<void> _ensureStorage() async {
     if (_storageReady) return;
 
@@ -49,9 +44,8 @@ class FavoritesProvider extends ChangeNotifier {
       ON favorite_items(playlist_id, position)
     ''');
 
-    // Migrate legacy channel-id based favorites. Because the new table does
-    // not reference channels.id, playlist refreshes can no longer delete the
-    // user's favorites when channels are rebuilt.
+    // Migrate legacy channel-id based favorites once. The new table does not
+    // reference channels.id, so rebuilding a playlist cannot delete favorites.
     try {
       final legacy = await db.rawQuery('''
         SELECT f.position, f.created_at,
@@ -82,8 +76,6 @@ class FavoritesProvider extends ChangeNotifier {
         ]);
       }
     } catch (e) {
-      // A brand-new database has no legacy favorites table until v8 creates it;
-      // keep the new storage usable even if migration is not applicable.
       ServiceLocator.log.d('迁移旧收藏记录失败（可忽略）: $e');
     }
 
@@ -107,14 +99,12 @@ class FavoritesProvider extends ChangeNotifier {
     try {
       final uri = Uri.parse(raw);
       if (uri.scheme.isEmpty || uri.host.isEmpty) return raw;
-      return uri
-          .replace(
-            scheme: uri.scheme.toLowerCase(),
-            host: uri.host.toLowerCase(),
-            query: null,
-            fragment: null,
-          )
-          .toString();
+      return uri.replace(
+        scheme: uri.scheme.toLowerCase(),
+        host: uri.host.toLowerCase(),
+        query: null,
+        fragment: null,
+      ).toString();
     } catch (_) {
       return raw;
     }
@@ -124,8 +114,7 @@ class FavoritesProvider extends ChangeNotifier {
     return value.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
   }
 
-  /// Stable business identity for a channel. It deliberately does not use
-  /// channels.id, because that value changes when a playlist is rebuilt.
+  /// Stable business identity; deliberately independent from channels.id.
   String _channelKey(String name, List<String> sources) {
     final normalizedSources = sources
         .map(_canonicalUrl)
@@ -133,7 +122,6 @@ class FavoritesProvider extends ChangeNotifier {
         .toSet()
         .toList()
       ..sort();
-
     return '${_normalizeName(name)}|${normalizedSources.join('|')}';
   }
 
@@ -141,7 +129,6 @@ class FavoritesProvider extends ChangeNotifier {
     return _channelKey(channel.name, channel.sources);
   }
 
-  // Load favorites for the current active playlist.
   Future<void> loadFavorites() async {
     _isLoading = true;
     _error = null;
@@ -169,8 +156,6 @@ class FavoritesProvider extends ChangeNotifier {
       }
 
       final playlistId = _activePlaylistId!;
-      ServiceLocator.log.d('加载播放列表 $playlistId 的收藏夹');
-
       final favoriteRows = await ServiceLocator.database.rawQuery('''
         SELECT channel_key, position, created_at
         FROM $_favoritesTable
@@ -197,8 +182,8 @@ class FavoritesProvider extends ChangeNotifier {
         }
       }
 
-      ServiceLocator.log.d('加载了 ${_favorites.length} 个收藏频道');
       _error = null;
+      ServiceLocator.log.d('加载了 ${_favorites.length} 个收藏频道');
     } catch (e) {
       _error = 'Failed to load favorites: $e';
       _favorites = [];
@@ -209,12 +194,10 @@ class FavoritesProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  // Check if a channel is favorited in the current playlist.
   bool isFavorite(int channelId) {
     return _favorites.any((c) => c.id == channelId);
   }
 
-  // Add a channel to the current playlist's favorites.
   Future<bool> addFavorite(Channel channel) async {
     if (channel.id == null) return false;
 
@@ -235,7 +218,6 @@ class FavoritesProvider extends ChangeNotifier {
         WHERE playlist_id = ? AND channel_key = ?
         LIMIT 1
       ''', [playlistId, key]);
-
       if (exists.isNotEmpty) return true;
 
       final positionResult = await ServiceLocator.database.rawQuery('''
@@ -264,11 +246,16 @@ class FavoritesProvider extends ChangeNotifier {
     }
   }
 
-  // Remove a channel from the current playlist's favorites.
   Future<bool> removeFavorite(int channelId) async {
     try {
       await _ensureStorage();
-      final channel = _favorites.where((c) => c.id == channelId).firstOrNull;
+      Channel? channel;
+      for (final item in _favorites) {
+        if (item.id == channelId) {
+          channel = item;
+          break;
+        }
+      }
       if (channel == null) return false;
 
       final key = _channelKeyFor(channel);
@@ -288,7 +275,6 @@ class FavoritesProvider extends ChangeNotifier {
     }
   }
 
-  // Toggle favorite status.
   Future<bool> toggleFavorite(Channel channel) async {
     if (channel.id == null) {
       ServiceLocator.log.d('收藏切换失败: 频道ID为空 - ${channel.name}');
@@ -301,7 +287,6 @@ class FavoritesProvider extends ChangeNotifier {
     return addFavorite(channel);
   }
 
-  // Reorder favorites within the current playlist only.
   Future<void> reorderFavorites(int oldIndex, int newIndex) async {
     if (oldIndex == newIndex) return;
 
@@ -324,7 +309,6 @@ class FavoritesProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  // Clear favorites for the current playlist only.
   Future<void> clearFavorites() async {
     try {
       await _ensureStorage();
