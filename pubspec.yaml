@@ -44,7 +44,7 @@ dependencies:
   # UI Components
   cached_network_image: ^3.3.0
   flutter_cache_manager: ^3.3.1
-  shimmer: ^3.3.0
+  shimmer: ^3.0.0
   flutter_staggered_animations: ^1.1.1
   qr_flutter: ^4.1.0
   
