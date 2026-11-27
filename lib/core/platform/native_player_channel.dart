@@ -88,7 +88,7 @@ class NativePlayerChannel {
       return null;
     }
 
-    final channels = _channelProvider!.channels;
+    final channels = _channelProvider!.allChannels;
     if (channelIndex < 0 || channelIndex >= channels.length) {
       ServiceLocator.log.d(
           'NativePlayerChannel: toggleFavorite - invalid index: $channelIndex, channels=${channels.length}');
@@ -133,7 +133,7 @@ class NativePlayerChannel {
       return false;
     }
 
-    final channels = _channelProvider!.channels;
+    final channels = _channelProvider!.allChannels;
     if (channelIndex < 0 || channelIndex >= channels.length) {
       ServiceLocator.log.d(
           'NativePlayerChannel: isFavorite - invalid index: $channelIndex, channels=${channels.length}');
@@ -160,7 +160,7 @@ class NativePlayerChannel {
       return false;
     }
 
-    final channels = _channelProvider!.channels;
+    final channels = _channelProvider!.allChannels;
     if (channelIndex < 0 || channelIndex >= channels.length) {
       ServiceLocator.log.d(
           'NativePlayerChannel: addWatchHistory - invalid index: $channelIndex, channels=${channels.length}');
@@ -203,6 +203,8 @@ class NativePlayerChannel {
       final Map<dynamic, dynamic> args = arguments as Map<dynamic, dynamic>;
       final List<dynamic>? screenStates =
           args['screenStates'] as List<dynamic>?;
+      final List<dynamic>? rawSourceIndexes =
+          args['sourceIndexes'] as List<dynamic>?;
       final int activeIndex = args['activeIndex'] as int? ?? 0;
 
       if (screenStates == null) {
@@ -211,28 +213,41 @@ class NativePlayerChannel {
         return;
       }
 
-      // 将频道索引转换为频道ID
-      final channels = _channelProvider!.channels;
+      // 将频道索引转换为频道ID（使用全量频道列表避免分页越界）
+      final channels = _channelProvider!.allChannels;
       final List<int?> channelIds = [];
+      final List<int> sourceIndexes = [];
 
-      for (final state in screenStates) {
+      for (int i = 0; i < screenStates.length; i++) {
+        final state = screenStates[i];
         if (state == null) {
           channelIds.add(null);
+          sourceIndexes.add(0);
         } else {
           final channelIndex = state as int;
           if (channelIndex >= 0 && channelIndex < channels.length) {
             channelIds.add(channels[channelIndex].id);
+            final srcIdx =
+                (rawSourceIndexes != null && i < rawSourceIndexes.length)
+                    ? (rawSourceIndexes[i] as int? ?? 0)
+                    : 0;
+            sourceIndexes.add(srcIdx < 0 ? 0 : srcIdx);
           } else {
             channelIds.add(null);
+            sourceIndexes.add(0);
           }
         }
       }
 
       ServiceLocator.log.d(
-          'NativePlayerChannel: _saveMultiScreenState - channelIds: $channelIds, activeIndex: $activeIndex');
+          'NativePlayerChannel: _saveMultiScreenState - channelIds: $channelIds, sourceIndexes: $sourceIndexes, activeIndex: $activeIndex');
 
-      // 保存分屏状态
-      _settingsProvider!.saveLastMultiScreen(channelIds, activeIndex);
+      // 保存分屏状态（含源索引）
+      _settingsProvider!.saveLastMultiScreen(
+        channelIds,
+        activeIndex,
+        sourceIndexes: sourceIndexes,
+      );
     } catch (e) {
       ServiceLocator.log.d('NativePlayerChannel: _saveMultiScreenState error: $e');
     }
@@ -268,7 +283,7 @@ class NativePlayerChannel {
         return;
       }
 
-      final channels = _channelProvider!.channels;
+      final channels = _channelProvider!.allChannels;
       if (channelIndex >= channels.length) {
         ServiceLocator.log.d(
             'NativePlayerChannel: _saveSingleChannelState - channelIndex out of range');
@@ -326,6 +341,10 @@ class NativePlayerChannel {
     bool showChannelName = false, // 多屏播放是否显示频道名称
     String? userAgent, // User-Agent for HTTP requests
     bool showUserAgent = false, // 是否在播放器OSD显示User-Agent
+    int volumeBoostDb = 0, // 音量增益 (dB)
+    String decodingMode = 'auto', // 解码模式：auto, hardware, software
+    bool allowSoftwareFallback = true, // 是否允许软解回退
+    int initialSourceIndex = 0, // 初始源索引
     Function? onClosed,
   }) async {
     try {
@@ -333,7 +352,7 @@ class NativePlayerChannel {
       _onPlayerClosedCallback = onClosed;
 
       ServiceLocator.log.d(
-          'NativePlayerChannel: launching player with url=$url, name=$name, index=$index, channels=${urls?.length ?? 0}, isDlna=$isDlnaMode, buffer=$bufferStrength, progressBarMode=$progressBarMode, seekStepSeconds=$seekStepSeconds, showChannelName=$showChannelName, userAgent=$userAgent, showUserAgent=$showUserAgent');
+          'NativePlayerChannel: launching player with url=$url, name=$name, index=$index, channels=${urls?.length ?? 0}, isDlna=$isDlnaMode, buffer=$bufferStrength, volumeBoost=$volumeBoostDb, decodingMode=$decodingMode, allowSoftwareFallback=$allowSoftwareFallback, progressBarMode=$progressBarMode, seekStepSeconds=$seekStepSeconds, showChannelName=$showChannelName, userAgent=$userAgent, showUserAgent=$showUserAgent');
       final result = await _channel.invokeMethod<bool>('launchPlayer', {
         'url': url,
         'name': name,
@@ -356,6 +375,10 @@ class NativePlayerChannel {
         'showChannelName': showChannelName, // 传递多屏频道名称显示设置
         'userAgent': userAgent, // 传递 User-Agent
         'showUserAgent': showUserAgent, // 传递是否显示User-Agent
+        'volumeBoostDb': volumeBoostDb, // 传递音量增益
+        'decodingMode': decodingMode, // 传递解码模式
+        'allowSoftwareFallback': allowSoftwareFallback, // 传递软解回退开关
+        'initialSourceIndex': initialSourceIndex, // 传递初始源索引
       });
       ServiceLocator.log.d('NativePlayerChannel: launch result=$result');
       return result ?? false;
@@ -437,8 +460,12 @@ class NativePlayerChannel {
     int defaultScreenPosition = 1, // 1-4 对应四个屏幕位置
     int restoreActiveIndex = -1, // 恢复时的活动屏幕索引
     List<int?>? restoreScreenChannels, // 恢复时每个屏幕的频道索引
+    List<int>? restoreScreenSourceIndexes, // 恢复时每个屏幕的源索引
     bool showChannelName = false, // 是否显示频道名称
     String? userAgent, // User-Agent for HTTP requests
+    String bufferStrength = 'fast', // 缓冲强度
+    String decodingMode = 'auto', // 解码模式
+    bool allowSoftwareFallback = true, // 是否允许软解回退
     Function? onClosed,
   }) async {
     try {
@@ -446,7 +473,7 @@ class NativePlayerChannel {
       _onMultiScreenClosedCallback = onClosed;
 
       ServiceLocator.log.d(
-          'NativePlayerChannel: launching multi-screen with ${urls.length} channels, initial=$initialChannelIndex, volumeBoost=$volumeBoostDb, defaultScreen=$defaultScreenPosition, restoreActive=$restoreActiveIndex, restoreChannels=$restoreScreenChannels, showChannelName=$showChannelName, userAgent=$userAgent');
+          'NativePlayerChannel: launching multi-screen with ${urls.length} channels, initial=$initialChannelIndex, volumeBoost=$volumeBoostDb, defaultScreen=$defaultScreenPosition, restoreActive=$restoreActiveIndex, restoreChannels=$restoreScreenChannels, restoreSources=$restoreScreenSourceIndexes, buffer=$bufferStrength, decodingMode=$decodingMode, showChannelName=$showChannelName, userAgent=$userAgent');
       final result = await _channel.invokeMethod<bool>('launchMultiScreen', {
         'urls': urls,
         'names': names,
@@ -458,8 +485,12 @@ class NativePlayerChannel {
         'defaultScreenPosition': defaultScreenPosition,
         'restoreActiveIndex': restoreActiveIndex,
         'restoreScreenChannels': restoreScreenChannels,
+        'restoreScreenSourceIndexes': restoreScreenSourceIndexes,
         'showChannelName': showChannelName,
         'userAgent': userAgent, // 传递 User-Agent
+        'bufferStrength': bufferStrength,
+        'decodingMode': decodingMode,
+        'allowSoftwareFallback': allowSoftwareFallback,
       });
       ServiceLocator.log.d('NativePlayerChannel: multi-screen launch result=$result');
       return result ?? false;

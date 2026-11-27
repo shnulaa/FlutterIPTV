@@ -338,6 +338,9 @@ class _PlayerScreenState extends State<PlayerScreen>
               settingsProvider.showMultiScreenChannelName, // 传递多屏频道名称显示设置
           userAgent: userAgent, // 传递 User-Agent
           showUserAgent: settingsProvider.showUserAgent, // 传递是否显示User-Agent
+          volumeBoostDb: settingsProvider.volumeBoost, // 传递音量增益
+          decodingMode: settingsProvider.decodingMode, // 传递解码模式
+          allowSoftwareFallback: settingsProvider.allowSoftwareFallback, // 传递软解回退设置
           onClosed: () {
             ServiceLocator.log.d('PlayerScreen: Native player closed callback');
             // 停止 DLNA 同步定时器

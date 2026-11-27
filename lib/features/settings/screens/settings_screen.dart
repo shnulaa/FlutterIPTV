@@ -319,7 +319,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onTap: () => _showDecodingModeDialog(
                     context,
                     settings,
-                    options: const ['auto', 'software'],
+                    options: const ['auto', 'hardware', 'software'],
                   ),
                 ),
                 _buildDivider(),

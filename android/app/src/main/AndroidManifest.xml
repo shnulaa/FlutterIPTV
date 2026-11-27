@@ -34,16 +34,6 @@
             </intent-filter>
         </activity>
         
-        <!-- Native Video Player Activity -->
-        <activity
-            android:name=".NativePlayerActivity"
-            android:exported="false"
-            android:theme="@style/Theme.AppCompat.NoActionBar"
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density|uiMode"
-            android:hardwareAccelerated="true"
-            android:screenOrientation="sensorLandscape"
-            android:stateNotNeeded="true" />
-        
         <!-- FileProvider for APK installation -->
         <provider
             android:name="androidx.core.content.FileProvider"

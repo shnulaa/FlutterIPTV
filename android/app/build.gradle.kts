@@ -75,8 +75,11 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.2.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.2.1")
     implementation("androidx.media3:media3-exoplayer-dash:1.2.1")
+    implementation("androidx.media3:media3-exoplayer-rtsp:1.2.1")
+    implementation("androidx.media3:media3-datasource-okhttp:1.2.1")
     implementation("androidx.media3:media3-ui:1.2.1")
     implementation("androidx.media3:media3-session:1.2.1")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     
     // Jellyfin FFmpeg decoder for MP2/AC3/EAC3/DTS audio support
     implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.2.1+1")

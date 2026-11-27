@@ -1,77 +1,63 @@
 package com.flutteriptv.flutter_iptv
 
 import android.util.Log
-import java.net.HttpURLConnection
-import javax.net.ssl.HttpsURLConnection
-import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
-import javax.net.ssl.HostnameVerifier
+import okhttp3.Request
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 统一的302重定向解析工具类
- * 用于所有Android TV播放器组件
+ * Unified 302 redirect resolver and real stream availability prober for Android TV.
+ * Uses the shared OkHttp connection pool from TvPlayerCore and thread-safe caching.
  */
 object RedirectResolver {
     private const val TAG = "RedirectResolver"
-    private const val MAX_REDIRECT_DEPTH = 3
-    private const val CONNECT_TIMEOUT = 2000
-    private const val READ_TIMEOUT = 2000
-    private const val DEFAULT_USER_AGENT = "Wget/1.21.3"
-    
-    // 信任所有证书的 TrustManager（用于 IPTV 场景）
-    private val trustAllCerts = arrayOf<TrustManager>(object : X509TrustManager {
-        override fun checkClientTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
-        override fun checkServerTrusted(chain: Array<java.security.cert.X509Certificate>, authType: String) {}
-        override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = arrayOf()
-    })
-    
-    // 接受所有主机名的 HostnameVerifier
-    private val trustAllHostnames = HostnameVerifier { _, _ -> true }
-    
-    // SSL Context（延迟初始化）
-    private val sslContext: SSLContext by lazy {
-        SSLContext.getInstance("TLS").apply {
-            init(null, trustAllCerts, java.security.SecureRandom())
-        }
-    }
-    
-    // 缓存配置
-    private const val CACHE_EXPIRY_MS = 24 * 60 * 60 * 1000L // 24小时
-    private val redirectCache = mutableMapOf<String, Pair<String, Long>>()
-    
+    private const val MAX_REDIRECT_DEPTH = 4
+    private const val SOCKET_PROBE_TIMEOUT_MS = 2500
+    private const val DEFAULT_USER_AGENT = TvPlayerCore.DEFAULT_USER_AGENT
+
+    data class ProbeResult(
+        val available: Boolean,
+        val resolvedUrl: String,
+        val statusCode: Int = 0,
+        val latencyMs: Long = 0L,
+        val reason: String = ""
+    )
+
+    // 302 cache (15 minutes TTL to avoid stale auth tokens on IPTV CDNs)
+    private const val CACHE_EXPIRY_MS = 15 * 60 * 1000L
+    private val redirectCache = ConcurrentHashMap<String, Pair<String, Long>>()
+
     /**
-     * 解析真实播放地址（处理302重定向，带缓存）
-     * @param url 原始URL
-     * @param useCache 是否使用缓存（默认true）
-     * @param userAgent 自定义User-Agent（默认Wget/1.21.3）
-     * @return 真实播放地址
+     * Resolves real playback URL (handling 302 redirects with thread-safe cache).
      */
-    fun resolveRealPlayUrl(url: String, useCache: Boolean = true, userAgent: String = DEFAULT_USER_AGENT): String {
+    fun resolveRealPlayUrl(
+        url: String,
+        useCache: Boolean = true,
+        userAgent: String = DEFAULT_USER_AGENT
+    ): String {
         val startTime = System.currentTimeMillis()
-        
-        // 清理URL：去掉 $ 及其后面的内容（通常是源标签/备注）
-        val cleanUrl = url.split('$').firstOrNull()?.trim() ?: url
-        
-        // 检查协议：只有 HTTP/HTTPS 才进行302检测
+        val parsed = TvPlayerCore.parseStreamUrl(url, userAgent)
+        val cleanUrl = parsed.url
+
+        if (cleanUrl.isEmpty()) return ""
+
         if (!isHttpProtocol(cleanUrl)) {
             NativeLogger.d(TAG, "✓ 非HTTP协议，跳过302检查: $cleanUrl")
             return cleanUrl
         }
-        
-        // 检查是否是 udpxy URL（udpxy 不支持 HEAD 方法）
+
         if (isUdpxyUrl(cleanUrl)) {
             NativeLogger.d(TAG, "✓ 检测到udpxy URL，跳过302检查: $cleanUrl")
             return cleanUrl
         }
-        
-        // 检查是否是直接的流媒体URL，如果是则跳过302检查
+
         if (isDirectStreamUrl(cleanUrl)) {
             NativeLogger.d(TAG, "✓ 检测到直接流媒体URL，跳过302检查: $cleanUrl")
             return cleanUrl
         }
-        
-        // 检查缓存（使用清理后的URL作为key）
+
         if (useCache) {
             val cached = redirectCache[cleanUrl]
             if (cached != null) {
@@ -81,211 +67,313 @@ object RedirectResolver {
                     NativeLogger.d(TAG, "✓ 使用缓存的重定向 (${elapsed}ms): $cleanUrl -> $cachedUrl")
                     return cachedUrl
                 } else {
-                    // 缓存过期，移除
                     redirectCache.remove(cleanUrl)
                 }
             }
         }
-        
-        // 递归解析重定向（最多3层）
-        val realUrl = resolveRedirectRecursive(cleanUrl, 0, startTime, userAgent)
-        
-        // 缓存最终结果
+
+        val realUrl = resolveRedirectIterative(
+            initialUrl = cleanUrl,
+            startTime = startTime,
+            userAgent = parsed.userAgent,
+            extraHeaders = parsed.headers
+        )
+
         if (useCache && realUrl != cleanUrl) {
             redirectCache[cleanUrl] = Pair(realUrl, System.currentTimeMillis())
         }
-        
+
         return realUrl
     }
-    
+
     /**
-     * 检查URL是否是HTTP或HTTPS协议
-     * 只有HTTP/HTTPS协议才需要进行302重定向检测
+     * Performs a real availability probe on a source URL (checks HTTP status, rejects HTML error pages,
+     * verifies first stream bytes or playlist header, or checks TCP connect for RTSP/RTMP),
+     * and caches any resolved 302 target URL so playback can reuse it immediately.
      */
-    private fun isHttpProtocol(url: String): Boolean {
+    fun probeSource(
+        rawUrl: String,
+        userAgent: String = DEFAULT_USER_AGENT,
+        isCancelled: () -> Boolean = { false }
+    ): ProbeResult {
+        val startTime = System.currentTimeMillis()
+        val parsed = TvPlayerCore.parseStreamUrl(rawUrl, userAgent)
+        val cleanUrl = parsed.url
+
+        if (cleanUrl.isEmpty()) {
+            return ProbeResult(false, "", 0, 0L, "Empty URL")
+        }
+
+        if (isCancelled()) {
+            return ProbeResult(false, cleanUrl, 0, System.currentTimeMillis() - startTime, "Cancelled")
+        }
+
+        val scheme = extractScheme(cleanUrl)
+        if (scheme == "rtsp" || scheme == "rtmp") {
+            return probeSocketStream(cleanUrl, scheme, startTime)
+        }
+        if (scheme == "udp" || scheme == "rtp" || scheme == "file" || scheme == "content") {
+            return ProbeResult(true, cleanUrl, 200, System.currentTimeMillis() - startTime, "Direct non-HTTP")
+        }
+        if (scheme != "http" && scheme != "https") {
+            return ProbeResult(false, cleanUrl, 0, System.currentTimeMillis() - startTime, "Unsupported scheme: $scheme")
+        }
+
+        var currentUrl = cleanUrl
+        var depth = 0
+
+        while (depth <= MAX_REDIRECT_DEPTH) {
+            if (isCancelled()) {
+                return ProbeResult(false, currentUrl, 0, System.currentTimeMillis() - startTime, "Cancelled")
+            }
+
+            val reqBuilder = Request.Builder()
+                .url(currentUrl)
+                .get()
+                .header("User-Agent", parsed.userAgent)
+                .header("Accept", "*/*")
+            for ((k, v) in parsed.headers) {
+                reqBuilder.header(k, v)
+            }
+
+            val call = TvPlayerCore.probeClient.newCall(reqBuilder.build())
+            try {
+                call.execute().use { response ->
+                    val code = response.code
+                    if (code in 300..399) {
+                        val location = response.header("Location")
+                        if (location.isNullOrBlank()) {
+                            return ProbeResult(false, currentUrl, code, System.currentTimeMillis() - startTime, "Empty redirect location")
+                        }
+                        val nextUrl = resolveLocationUrl(currentUrl, location)
+                        if (nextUrl.isEmpty()) {
+                            return ProbeResult(false, currentUrl, code, System.currentTimeMillis() - startTime, "Invalid redirect URL")
+                        }
+                        currentUrl = nextUrl
+                        depth++
+                        return@use
+                    }
+
+                    val elapsed = System.currentTimeMillis() - startTime
+                    if (code !in 200..299) {
+                        return ProbeResult(false, currentUrl, code, elapsed, "HTTP $code")
+                    }
+
+                    val contentType = response.header("Content-Type")?.lowercase() ?: ""
+                    if (contentType.contains("text/html")) {
+                        return ProbeResult(false, currentUrl, code, elapsed, "HTML error page")
+                    }
+
+                    // Verify the upstream actually sends payload bytes instead of hanging after headers
+                    val bodyStream = response.body?.byteStream()
+                    if (bodyStream == null) {
+                        return ProbeResult(false, currentUrl, code, elapsed, "Empty response body")
+                    }
+
+                    val isPlaylist = isPlaylistLike(currentUrl, contentType)
+                    val bufferSize = if (isPlaylist) 1024 else 64
+                    val buffer = ByteArray(bufferSize)
+                    val bytesRead = bodyStream.read(buffer)
+                    // Immediately abort the live stream download once first bytes arrive
+                    call.cancel()
+
+                    val totalElapsed = System.currentTimeMillis() - startTime
+                    if (bytesRead <= 0) {
+                        return ProbeResult(false, currentUrl, code, totalElapsed, "No stream bytes")
+                    }
+
+                    if (isPlaylist) {
+                        val snippet = String(buffer, 0, bytesRead, Charsets.UTF_8).trimStart()
+                        val snippetLower = snippet.lowercase()
+                        if (snippetLower.startsWith("<!doctype") || snippetLower.startsWith("<html")) {
+                            return ProbeResult(false, currentUrl, code, totalElapsed, "Invalid playlist HTML")
+                        }
+                        if (contentType.contains("mpegurl") || currentUrl.lowercase().contains(".m3u8")) {
+                            if (!snippet.contains("#EXT", ignoreCase = true)) {
+                                return ProbeResult(false, currentUrl, code, totalElapsed, "Missing #EXTM3U header")
+                            }
+                        }
+                    }
+
+                    if (currentUrl != cleanUrl) {
+                        redirectCache[cleanUrl] = Pair(currentUrl, System.currentTimeMillis())
+                    }
+                    return ProbeResult(true, currentUrl, code, totalElapsed, "OK")
+                }
+            } catch (e: Exception) {
+                call.cancel()
+                val elapsed = System.currentTimeMillis() - startTime
+                Log.d(TAG, "probeSource failed ($currentUrl): ${e.message}")
+                return ProbeResult(false, currentUrl, 0, elapsed, e.message ?: "Probe exception")
+            }
+        }
+
+        return ProbeResult(false, currentUrl, 0, System.currentTimeMillis() - startTime, "Too many redirects")
+    }
+
+    private fun probeSocketStream(url: String, scheme: String, startTime: Long): ProbeResult {
         return try {
-            val urlObj = java.net.URL(url)
-            val protocol = urlObj.protocol.lowercase()
-            protocol == "http" || protocol == "https"
+            val uri = java.net.URI(url)
+            val host = uri.host
+            if (host.isNullOrBlank()) {
+                return ProbeResult(false, url, 0, System.currentTimeMillis() - startTime, "Invalid host")
+            }
+            val defaultPort = if (scheme == "rtmp") 1935 else 554
+            val port = if (uri.port > 0) uri.port else defaultPort
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(host, port), SOCKET_PROBE_TIMEOUT_MS)
+            }
+            ProbeResult(true, url, 200, System.currentTimeMillis() - startTime, "TCP OK")
         } catch (e: Exception) {
-            // 如果URL解析失败，保守起见返回false（不检测302）
-            false
+            ProbeResult(false, url, 0, System.currentTimeMillis() - startTime, e.message ?: "Socket failed")
         }
     }
-    
-    /**
-     * 检查URL是否是 udpxy 代理地址
-     * udpxy 是将 UDP 组播流转换为 HTTP 流的代理服务器
-     * 特征：
-     * - path 格式: /rtp/IPv4:Port 或 /udp/IPv4:Port
-     * - 不支持 HEAD 方法
-     * - 不支持 Range 请求
-     * - 不返回 Content-Length
-     * 
-     * 示例：
-     * - http://192.168.1.1:4022/rtp/225.1.2.142:10870
-     * - http://lysj.aylzline.top:8899/rtp/225.1.2.142:10870
-     */
+
+    private fun resolveRedirectIterative(
+        initialUrl: String,
+        startTime: Long,
+        userAgent: String,
+        extraHeaders: Map<String, String>
+    ): String {
+        var currentUrl = initialUrl
+        for (depth in 0 until MAX_REDIRECT_DEPTH) {
+            if (depth > 0 && isDirectStreamUrl(currentUrl)) {
+                NativeLogger.d(TAG, "✓ 第${depth}层重定向后检测到直接流媒体URL: $currentUrl")
+                return currentUrl
+            }
+
+            val reqBuilder = Request.Builder()
+                .url(currentUrl)
+                .get()
+                .header("User-Agent", userAgent)
+            for ((k, v) in extraHeaders) {
+                reqBuilder.header(k, v)
+            }
+
+            val call = TvPlayerCore.probeClient.newCall(reqBuilder.build())
+            try {
+                val connectStartTime = System.currentTimeMillis()
+                call.execute().use { response ->
+                    val connectTime = System.currentTimeMillis() - connectStartTime
+                    val code = response.code
+                    NativeLogger.d(TAG, "第${depth + 1}层 HTTP响应码: $code")
+
+                    if (code == 403) {
+                        NativeLogger.w(TAG, "收到403 Forbidden，可能User-Agent被拒绝")
+                    }
+
+                    if (code in 300..399) {
+                        val location = response.header("Location")
+                        if (!location.isNullOrBlank()) {
+                            val nextUrl = resolveLocationUrl(currentUrl, location)
+                            if (nextUrl.isNotEmpty()) {
+                                val elapsed = System.currentTimeMillis() - startTime
+                                NativeLogger.d(TAG, "✓ 第${depth + 1}层重定向 (${connectTime}ms, 累计:${elapsed}ms) -> $nextUrl")
+                                currentUrl = nextUrl
+                                return@use
+                            }
+                        }
+                    }
+
+                    call.cancel()
+                    val totalTime = System.currentTimeMillis() - startTime
+                    NativeLogger.d(TAG, "✓ 第${depth + 1}层无重定向 (累计:${totalTime}ms)，响应码: $code，最终URL: $currentUrl")
+                    return currentUrl
+                }
+            } catch (e: Exception) {
+                call.cancel()
+                val totalTime = System.currentTimeMillis() - startTime
+                NativeLogger.e(TAG, "✗ 第${depth + 1}层解析失败 (${totalTime}ms): ${e.message}", e)
+                return currentUrl
+            }
+        }
+
+        NativeLogger.w(TAG, "⚠ 达到最大重定向深度($MAX_REDIRECT_DEPTH)，停止解析: $currentUrl")
+        return currentUrl
+    }
+
+    private fun resolveLocationUrl(baseUrl: String, location: String): String {
+        return try {
+            URL(URL(baseUrl), location.trim()).toString()
+        } catch (_: Exception) {
+            location.trim()
+        }
+    }
+
+    private fun extractScheme(url: String): String {
+        val idx = url.indexOf("://")
+        return if (idx > 0) url.substring(0, idx).lowercase() else ""
+    }
+
+    private fun isHttpProtocol(url: String): Boolean {
+        val scheme = extractScheme(url)
+        return scheme == "http" || scheme == "https"
+    }
+
     private fun isUdpxyUrl(url: String): Boolean {
         return try {
-            val urlObj = java.net.URL(url)
-            val path = urlObj.path
-            
-            // udpxy 的 path 格式：/rtp/IPv4:Port 或 /udp/IPv4:Port
-            // IPv4 格式：xxx.xxx.xxx.xxx (每段 0-255)
-            // Port 格式：1-65535
+            val path = URL(url).path
             val udpxyRegex = Regex("^/(rtp|udp)/\\d{1,3}(\\.\\d{1,3}){3}:\\d+$", RegexOption.IGNORE_CASE)
-            
             udpxyRegex.matches(path)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             false
         }
     }
-    
-    /**
-     * 递归解析重定向
-     */
-    private fun resolveRedirectRecursive(url: String, depth: Int, startTime: Long, userAgent: String): String {
-        if (depth >= MAX_REDIRECT_DEPTH) {
-            NativeLogger.w(TAG, "⚠ 达到最大重定向深度($MAX_REDIRECT_DEPTH)，停止解析: $url")
-            return url
+
+    private fun isPlaylistLike(url: String, contentType: String): Boolean {
+        if (contentType.contains("mpegurl") || contentType.contains("dash+xml") || contentType.contains("text/")) {
+            return true
         }
-        
-        // 如果当前URL已经是直接流媒体地址，不再继续重定向
-        if (depth > 0 && isDirectStreamUrl(url)) {
-            NativeLogger.d(TAG, "✓ 第${depth}层重定向后检测到直接流媒体URL: $url")
-            return url
-        }
-        
         return try {
-            val connectStartTime = System.currentTimeMillis()
-            val connection = java.net.URL(url).openConnection() as HttpURLConnection
-            
-            // 如果是 HTTPS 连接，跳过 SSL 证书验证（IPTV 场景常见 IP + HTTPS）
-            if (connection is HttpsURLConnection) {
-                connection.sslSocketFactory = sslContext.socketFactory
-                connection.hostnameVerifier = trustAllHostnames
-            }
-            
-            connection.instanceFollowRedirects = false
-            connection.setRequestProperty("User-Agent", userAgent)
-            connection.connectTimeout = CONNECT_TIMEOUT
-            connection.readTimeout = READ_TIMEOUT
-            
-            connection.connect()
-            val connectTime = System.currentTimeMillis() - connectStartTime
-            
-            val responseCode = connection.responseCode
-            NativeLogger.d(TAG, "第${depth + 1}层 HTTP响应码: $responseCode")
-            
-            if (responseCode == 403) {
-                NativeLogger.w(TAG, "收到403 Forbidden，可能User-Agent被拒绝")
-            }
-            
-            if (responseCode in 300..399) {
-                val location = connection.getHeaderField("Location")
-                connection.disconnect()
-                
-                if (location != null) {
-                    val elapsed = System.currentTimeMillis() - startTime
-                    NativeLogger.d(TAG, "✓ 第${depth + 1}层重定向 (${connectTime}ms, 累计:${elapsed}ms)")
-                    NativeLogger.d(TAG, "  ${depth + 1}层URL: $url")
-                    NativeLogger.d(TAG, "  -> 重定向到: $location")
-                    
-                    // 递归解析下一层重定向
-                    return resolveRedirectRecursive(location, depth + 1, startTime, userAgent)
-                }
-            }
-            
-            connection.disconnect()
-            val totalTime = System.currentTimeMillis() - startTime
-            if (depth == 0) {
-                NativeLogger.d(TAG, "✓ 无重定向 (${totalTime}ms)，响应码: $responseCode，使用原始URL: $url")
-            } else {
-                NativeLogger.d(TAG, "✓ 第${depth + 1}层无重定向 (累计:${totalTime}ms)，最终URL: $url")
-            }
-            url
-        } catch (e: Exception) {
-            val totalTime = System.currentTimeMillis() - startTime
-            NativeLogger.e(TAG, "✗ 第${depth + 1}层解析失败 (${totalTime}ms): ${e.message}", e)
-            url
+            val path = URL(url).path.lowercase()
+            path.endsWith(".m3u8") || path.endsWith(".m3u") || path.endsWith(".mpd")
+        } catch (_: Exception) {
+            false
         }
     }
-    
-    /**
-     * 检查URL是否是直接的流媒体地址
-     * 这些格式通常不需要302重定向，可以直接播放
-     */
+
     private fun isDirectStreamUrl(url: String): Boolean {
         return try {
-            val urlObj = java.net.URL(url)
-            val path = urlObj.path.lowercase()
-            
-            // 常见的流媒体文件扩展名
+            val path = URL(url).path.lowercase()
             val streamExtensions = listOf(
-                ".m3u8",   // HLS
-                ".m3u",    // M3U playlist
-                ".ts",     // MPEG-TS
-                ".flv",    // Flash Video
-                ".mp4",    // MP4
-                ".mkv",    // Matroska
-                ".avi",    // AVI
-                ".mov",    // QuickTime
-                ".wmv",    // Windows Media
-                ".mpd",    // MPEG-DASH
-                ".f4m",    // Flash Manifest
-                ".ism",    // Smooth Streaming
-                ".webm"    // WebM
+                ".m3u8", ".m3u", ".ts", ".flv", ".mp4", ".mkv",
+                ".avi", ".mov", ".wmv", ".mpd", ".f4m", ".ism", ".webm"
             )
-            
-            // 检查路径是否以这些扩展名结尾
             streamExtensions.any { path.endsWith(it) }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             false
         }
     }
-    
-    /**
-     * 清除指定URL的缓存
-     */
+
     fun clearCache(url: String) {
+        val cleanUrl = TvPlayerCore.parseStreamUrl(url).url
+        redirectCache.remove(cleanUrl)
         redirectCache.remove(url)
-        NativeLogger.d(TAG, "清除缓存: $url")
+        NativeLogger.d(TAG, "清除缓存: $cleanUrl")
     }
-    
-    /**
-     * 清除所有缓存
-     */
+
     fun clearAllCache() {
         redirectCache.clear()
         NativeLogger.d(TAG, "清除所有重定向缓存")
     }
-    
-    /**
-     * 清除过期缓存
-     */
+
     fun clearExpiredCache() {
         val now = System.currentTimeMillis()
-        val iterator = redirectCache.iterator()
+        val iterator = redirectCache.entries.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
-            val (_, timestamp) = entry.value
-            if (now - timestamp >= CACHE_EXPIRY_MS) {
-                Log.d(TAG, "清除过期缓存: ${entry.key}")
+            if (now - entry.value.second >= CACHE_EXPIRY_MS) {
                 iterator.remove()
             }
         }
     }
-    
-    /**
-     * 获取缓存统计信息
-     */
+
     fun getCacheStats(): Map<String, Any> {
         return mapOf(
             "total" to redirectCache.size,
             "entries" to redirectCache.map { (url, pair) ->
                 val (realUrl, timestamp) = pair
-                val age = (System.currentTimeMillis() - timestamp) / 1000 / 60 // 分钟
+                val age = (System.currentTimeMillis() - timestamp) / 1000 / 60
                 mapOf(
                     "url" to url,
                     "realUrl" to realUrl,

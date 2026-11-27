@@ -1028,7 +1028,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
       ChannelProvider provider, SettingsProvider settingsProvider) async {
     ServiceLocator.log.i('开始恢复分屏播放', tag: 'HomeScreen');
 
-    final channels = provider.channels;
+    final channels = provider.allChannels;
     final multiScreenChannelIds = settingsProvider.lastMultiScreenChannels;
     final multiScreenSourceIndexes = settingsProvider.lastMultiScreenSourceIndexes;
     final activeIndex = settingsProvider.activeScreenIndex;
@@ -1067,7 +1067,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
     ServiceLocator.log.d('恢复屏幕频道: $restoreScreenChannels', tag: 'HomeScreen');
 
     // 检查是否是 Android TV，使用原生分屏
-    if (PlatformDetector.isAndroid) {
+    if (PlatformDetector.isTV && PlatformDetector.isAndroid) {
       ServiceLocator.log.d('使用 Android TV 原生分屏', tag: 'HomeScreen');
       final urls = channels.map((c) => c.url).toList();
       final names = channels.map((c) => c.name).toList();
@@ -1086,8 +1086,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
         defaultScreenPosition: settingsProvider.defaultScreenPosition,
         restoreActiveIndex: activeIndex,
         restoreScreenChannels: restoreScreenChannels,
+        restoreScreenSourceIndexes: multiScreenSourceIndexes,
         showChannelName: settingsProvider.showMultiScreenChannelName,
         userAgent: settingsProvider.userAgent,
+        bufferStrength: settingsProvider.bufferStrength,
+        decodingMode: settingsProvider.decodingMode,
+        allowSoftwareFallback: settingsProvider.allowSoftwareFallback,
         onClosed: () {
           ServiceLocator.log.i('原生分屏播放器关闭，刷新观看记录', tag: 'HomeScreen');
           // TV端原生分屏播放器关闭后，刷新观看记录
@@ -1462,6 +1466,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
           defaultScreenPosition: settingsProvider.defaultScreenPosition,
           showChannelName: settingsProvider.showMultiScreenChannelName,
           userAgent: settingsProvider.userAgent,
+          bufferStrength: settingsProvider.bufferStrength,
+          decodingMode: settingsProvider.decodingMode,
+          allowSoftwareFallback: settingsProvider.allowSoftwareFallback,
           onClosed: () {
             ServiceLocator.log.d('HomeScreen: Native multi-screen closed, refreshing watch history');
             // TV端原生分屏播放器关闭后，刷新观看记录

@@ -62,11 +62,13 @@ class _TVSidebarState extends State<TVSidebar> {
   @override
   void dispose() {
     _navDelayTimer?.cancel();
+    if (identical(TVSidebar.menuFocusNodes, _menuFocusNodes)) {
+      TVSidebar.menuFocusNodes = null;
+      TVSidebar.selectedMenuIndex = null;
+    }
     for (final node in _menuFocusNodes) {
       node.dispose();
     }
-    // TVSidebar.menuFocusNodes = null;
-    // TVSidebar.selectedMenuIndex = null;
     super.dispose();
   }
 

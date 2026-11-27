@@ -1275,6 +1275,12 @@ class _ChannelsScreenState extends State<ChannelsScreen> with ThrottledStateMixi
                                     showChannelName: settingsProvider
                                         .showMultiScreenChannelName,
                                     userAgent: settingsProvider.userAgent,
+                                    bufferStrength:
+                                        settingsProvider.bufferStrength,
+                                    decodingMode:
+                                        settingsProvider.decodingMode,
+                                    allowSoftwareFallback:
+                                        settingsProvider.allowSoftwareFallback,
                                     onClosed: () {
                                       ServiceLocator.log.d(
                                           'ChannelsScreen: Native multi-screen closed');

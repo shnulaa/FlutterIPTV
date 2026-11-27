@@ -767,19 +767,27 @@ class _SearchScreenState extends State<SearchScreen> {
                         // TV 端使用原生分屏播放器
                         if (PlatformDetector.isTV && PlatformDetector.isAndroid) {
                           final channelProvider = context.read<ChannelProvider>();
+                          final favoritesProvider = context.read<FavoritesProvider>();
+                          NativePlayerChannel.setProviders(
+                              favoritesProvider, channelProvider, settingsProvider);
                           // ✅ 使用全部频道而不是分页显示的频道
                           final channels = channelProvider.allChannels;
-                          
+
                           // 找到当前点击频道的索引
                           final clickedIndex = channels.indexWhere((c) => c.url == channel.url);
-                          
+
+                          if (channel.id != null) {
+                            ServiceLocator.watchHistory
+                                .addWatchHistory(channel.id!, channel.playlistId);
+                          }
+
                           // 准备频道数据
                           final urls = channels.map((c) => c.url).toList();
                           final names = channels.map((c) => c.name).toList();
                           final groups = channels.map((c) => c.groupName ?? '').toList();
                           final sources = channels.map((c) => c.sources).toList();
                           final logos = channels.map((c) => c.logoUrl ?? '').toList();
-                          
+
                           // 启动原生分屏播放器
                           NativePlayerChannel.launchMultiScreen(
                             urls: urls,
@@ -792,6 +800,9 @@ class _SearchScreenState extends State<SearchScreen> {
                             defaultScreenPosition: settingsProvider.defaultScreenPosition,
                             showChannelName: settingsProvider.showMultiScreenChannelName,
                             userAgent: settingsProvider.userAgent,
+                            bufferStrength: settingsProvider.bufferStrength,
+                            decodingMode: settingsProvider.decodingMode,
+                            allowSoftwareFallback: settingsProvider.allowSoftwareFallback,
                             onClosed: () {
                               ServiceLocator.log.d('Native multi-screen closed', tag: 'SearchScreen');
                             },
