@@ -1,23 +1,23 @@
 {
-  "version": "1.5.24",
-  "build": 184,
-  "releaseDate": "2026-08-10",
+  "version": "1.5.25",
+  "build": 185,
+  "releaseDate": "2026-11-27",
   "assets": {
-    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.24/flutteriptv-Windows-x64-Setup.exe",
+    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.25/flutteriptv-Windows-x64-Setup.exe",
     "android_mobile": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.24/flutteriptv-Android-Mobile-arm64-v8a.apk",
-      "armeabi-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.24/flutteriptv-Android-Mobile-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.24/flutteriptv-Android-Mobile-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.25/flutteriptv-Android-Mobile-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.25/flutteriptv-Android-Mobile-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.25/flutteriptv-Android-Mobile-x86_64.apk"
     },
     "android_tv": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.24/flutteriptv-AndroidTV-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.24/flutteriptv-AndroidTV-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.24/flutteriptv-AndroidTV-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.25/flutteriptv-AndroidTV-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.25/flutteriptv-AndroidTV-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.25/flutteriptv-AndroidTV-x86_64.apk"
     }
   },
   "changelog": {
-    "zh": "- 修复：优化收藏夹持久化逻辑，收藏不再依赖频道数据库 ID，修复播放列表刷新后收藏丢失问题\n- 优化：完善收藏数据迁移及多播放列表隔离",
-    "en": "- Fix: Make favorites persistence independent of channel database IDs and prevent favorites from being lost after playlist refresh\n- Improve: Harden favorites migration and isolate favorites by playlist"
+    "zh": "- 优化：重构 Android TV 自动换源机制，支持真实流探活、3 路并发竞速换源、源健康度记忆、缓冲超时及直播断流自动恢复\n- 优化：升级 TV 原生 Media3 播放器核心，硬解优先并接入解码模式/软解回退设置，切换 OkHttp 共享连接池（支持自签名 HTTPS、RTSP 及单源请求头），新增 LoudnessEnhancer 真实音量增益与分屏画质限流\n- 修复：修复 TV 端第 50 个频道之后收藏/历史/记忆状态越界失效、单屏分屏互切丢失设置、分屏台标内存泄漏及大列表 Bundle 传参隐患",
+    "en": "- Improve: Refactor Android TV auto source switching with real stream probing, 3-way parallel failover, preferred source memory, buffering stall timeout, and live stream disconnect recovery\n- Improve: Optimize Android TV Media3 player core with hardware-first decoding, OkHttp shared connection pool (self-signed HTTPS, RTSP, per-URL headers), real LoudnessEnhancer volume boost, and multi-screen adaptive resolution/bitrate capping\n- Fix: Resolve TV channel index out-of-bounds bugs past the first 50 channels, preserve settings across single/multi-screen transitions, fix logo cache memory leaks, and avoid Fragment Bundle size limits"
   },
   "minVersion": "1.0.0"
 }
