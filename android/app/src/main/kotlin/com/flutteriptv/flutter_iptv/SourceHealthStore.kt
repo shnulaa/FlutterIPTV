@@ -1,6 +1,7 @@
 package com.flutteriptv.flutter_iptv
 
 import android.util.Log
+import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.ExecutorService
@@ -153,14 +154,14 @@ object SourceHealthStore {
             if (nextSubmitPos >= candidates.size || isCancelled()) return
             val candidateIndex = candidates[nextSubmitPos++]
             onChecking?.invoke(candidateIndex)
-            val future = completionService.submit<Pair<Int, RedirectResolver.ProbeResult>> {
+            val future = completionService.submit(Callable {
                 val result = RedirectResolver.probeSource(
                     rawUrl = sources[candidateIndex],
                     userAgent = userAgent,
                     isCancelled = isCancelled
                 )
                 candidateIndex to result
-            }
+            })
             pendingFutures.add(future)
             inFlight++
         }
