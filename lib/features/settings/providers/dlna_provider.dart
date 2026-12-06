@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../../../core/services/dlna_service.dart';
 import '../../../core/services/service_locator.dart';
@@ -6,52 +7,73 @@ import '../../../core/services/service_locator.dart';
 class DlnaProvider extends ChangeNotifier {
   final DlnaService _dlnaService = DlnaService();
   static const String _keyDlnaEnabled = 'dlna_enabled';
+  static const List<int> _autoStartRetryDelaysSec = [3, 6, 10];
 
   bool _isEnabled = false;
   bool _isRunning = false;
   bool _isActiveSession = false; // 是否有活跃的 DLNA 投屏会话
   String? _pendingUrl;
   String? _pendingTitle;
+  Timer? _autoStartRetryTimer;
+  int _autoStartRetryCount = 0;
+  bool _isDisposed = false;
 
   bool get isEnabled => _isEnabled;
   bool get isRunning => _isRunning;
   bool get isActiveSession => _isActiveSession; // 是否正在 DLNA 投屏
   String get deviceName => _dlnaService.deviceName;
+  String? get localIp => _dlnaService.localIp;
+  int get httpPort => _dlnaService.httpPort;
   String? get pendingUrl => _pendingUrl;
   String? get pendingTitle => _pendingTitle;
 
   // 播放回调（由外部设置）
   Function(String url, String? title)? onPlayRequested;
+  Function()? onResumeRequested;
   Function()? onPauseRequested;
   Function()? onStopRequested;
   Function(Duration position)? onSeekRequested;
   Function(int volume)? onVolumeRequested;
+  Function(bool muted)? onMuteRequested;
+  Function()? onSessionEnded;
 
   DlnaProvider() {
     _setupCallbacks();
     // 后台异步启动 DLNA 服务
     Future.microtask(() => _autoStart());
   }
-  
-  /// 自动启动 DLNA 服务（如果之前启用过）
+
+  /// 自动启动 DLNA 服务（如果之前启用过；电视开机网络未就绪时自动重试）
   Future<void> _autoStart() async {
+    if (_isDisposed) return;
     try {
       final prefs = ServiceLocator.prefs;
-      // 打印所有 SharedPreferences 的 keys 用于调试
-      final allKeys = prefs.getKeys();
-      ServiceLocator.log.d('SharedPreferences keys = $allKeys', tag: 'DLNA');
-      
       final wasEnabled = prefs.getBool(_keyDlnaEnabled) ?? false;
-      ServiceLocator.log.d('检查自动启动状态 - key=$_keyDlnaEnabled, wasEnabled=$wasEnabled', tag: 'DLNA');
-      
-      if (wasEnabled) {
-        ServiceLocator.log.d('后台自动启动服务...', tag: 'DLNA');
-        final success = await setEnabled(true);
-        ServiceLocator.log.d('自动启动${success ? '成功' : '失败'}', tag: 'DLNA');
+      ServiceLocator.log
+          .d('检查自动启动状态 - wasEnabled=$wasEnabled', tag: 'DLNA');
+
+      if (!wasEnabled) return;
+
+      final success = await setEnabled(true);
+      ServiceLocator.log.d('自动启动${success ? '成功' : '失败'}', tag: 'DLNA');
+
+      if (!success &&
+          !_isDisposed &&
+          _autoStartRetryCount < _autoStartRetryDelaysSec.length) {
+        final delaySec = _autoStartRetryDelaysSec[_autoStartRetryCount++];
+        ServiceLocator.log.d(
+          '网络可能尚未就绪，${delaySec}s 后第 $_autoStartRetryCount 次重试启动 DLNA',
+          tag: 'DLNA',
+        );
+        _autoStartRetryTimer?.cancel();
+        _autoStartRetryTimer = Timer(Duration(seconds: delaySec), () {
+          if (!_isDisposed && !_isRunning) {
+            _autoStart();
+          }
+        });
       }
-    } catch (e, stack) {
+    } catch (e) {
       ServiceLocator.log.e('DLNA: 自动启动失败 - $e');
-      ServiceLocator.log.e('DLNA: Stack trace - $stack');
     }
   }
 
@@ -62,6 +84,10 @@ class DlnaProvider extends ChangeNotifier {
       _isActiveSession = true;
       notifyListeners();
       onPlayRequested?.call(url, title);
+    };
+
+    _dlnaService.onResume = () {
+      onResumeRequested?.call();
     };
 
     _dlnaService.onPause = () {
@@ -80,6 +106,10 @@ class DlnaProvider extends ChangeNotifier {
       onVolumeRequested?.call(volume);
     };
 
+    _dlnaService.onSetMute = (muted) {
+      onMuteRequested?.call(muted);
+    };
+
     _dlnaService.onSeek = (position) {
       onSeekRequested?.call(position);
     };
@@ -87,44 +117,41 @@ class DlnaProvider extends ChangeNotifier {
 
   /// 启用/禁用 DLNA 服务
   Future<bool> setEnabled(bool enabled) async {
-    if (enabled == _isEnabled) return true;
+    if (enabled == _isEnabled && enabled == _isRunning) return true;
 
     if (enabled) {
       final success = await _dlnaService.start();
       if (success) {
+        _autoStartRetryTimer?.cancel();
+        _autoStartRetryTimer = null;
+        _autoStartRetryCount = 0;
         _isEnabled = true;
         _isRunning = true;
-        // 保存启用状态
         try {
-          final prefs = ServiceLocator.prefs;
-          await prefs.setBool(_keyDlnaEnabled, true);
-          ServiceLocator.log.d('已保存启用状态 - key=$_keyDlnaEnabled, value=true', tag: 'DLNA');
-          // 验证保存是否成功
-          final saved = prefs.getBool(_keyDlnaEnabled);
-          ServiceLocator.log.d('验证保存结果 - saved=$saved', tag: 'DLNA');
+          await ServiceLocator.prefs.setBool(_keyDlnaEnabled, true);
         } catch (e) {
           ServiceLocator.log.d('保存启用状态失败 - $e', tag: 'DLNA');
         }
-        notifyListeners();
+        if (!_isDisposed) notifyListeners();
         return true;
       }
       return false;
     } else {
+      _autoStartRetryTimer?.cancel();
+      _autoStartRetryTimer = null;
+      _autoStartRetryCount = 0;
       await _dlnaService.stop();
       _isEnabled = false;
       _isRunning = false;
       _isActiveSession = false;
       _pendingUrl = null;
       _pendingTitle = null;
-      // 保存禁用状态
       try {
-        final prefs = ServiceLocator.prefs;
-        await prefs.setBool(_keyDlnaEnabled, false);
-        ServiceLocator.log.d('已保存禁用状态 - key=$_keyDlnaEnabled, value=false', tag: 'DLNA');
+        await ServiceLocator.prefs.setBool(_keyDlnaEnabled, false);
       } catch (e) {
         ServiceLocator.log.d('保存禁用状态失败 - $e', tag: 'DLNA');
       }
-      notifyListeners();
+      if (!_isDisposed) notifyListeners();
       return true;
     }
   }
@@ -134,29 +161,33 @@ class DlnaProvider extends ChangeNotifier {
     String? state,
     Duration? position,
     Duration? duration,
+    bool? muted,
   }) {
     _dlnaService.updatePlayState(
       state: state,
       position: position,
       duration: duration,
+      muted: muted,
     );
   }
-  
+
   /// 通知 DLNA 服务播放已停止（主动退出时调用）
   void notifyPlaybackStopped() {
     _dlnaService.updatePlayState(state: 'STOPPED');
     _pendingUrl = null;
     _pendingTitle = null;
     _isActiveSession = false;
-    notifyListeners();
+    onSessionEnded?.call();
+    if (!_isDisposed) notifyListeners();
   }
-  
+
   /// 同步播放器状态到 DLNA（定期调用）
   void syncPlayerState({
     required bool isPlaying,
     required bool isPaused,
     required Duration position,
     required Duration duration,
+    bool? muted,
   }) {
     String state;
     if (isPlaying) {
@@ -166,11 +197,12 @@ class DlnaProvider extends ChangeNotifier {
     } else {
       state = 'STOPPED';
     }
-    
+
     _dlnaService.updatePlayState(
       state: state,
       position: position,
       duration: duration,
+      muted: muted,
     );
   }
 
@@ -178,11 +210,14 @@ class DlnaProvider extends ChangeNotifier {
   void clearPending() {
     _pendingUrl = null;
     _pendingTitle = null;
-    notifyListeners();
+    if (!_isDisposed) notifyListeners();
   }
 
   @override
   void dispose() {
+    _isDisposed = true;
+    _autoStartRetryTimer?.cancel();
+    _autoStartRetryTimer = null;
     _dlnaService.stop();
     super.dispose();
   }

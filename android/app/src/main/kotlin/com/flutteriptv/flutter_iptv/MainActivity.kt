@@ -1,8 +1,10 @@
 package com.flutteriptv.flutter_iptv
 
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
@@ -28,6 +30,8 @@ class MainActivity : FlutterFragmentActivity() {
     private var multiScreenFragment: MultiScreenPlayerFragment? = null
     private var playerContainer: FrameLayout? = null
     private var playerMethodChannel: MethodChannel? = null
+    private var activePlayerSessionId: Long = 0L
+    private var multicastLock: WifiManager.MulticastLock? = null
 
     private lateinit var backPressedCallback: OnBackPressedCallback
 
@@ -81,6 +85,11 @@ class MainActivity : FlutterFragmentActivity() {
                     }
                     Log.d(TAG, "setKeepScreenOn: $enable")
                     result.success(true)
+                }
+                "setMulticastLock" -> {
+                    val enable = call.argument<Boolean>("enable") ?: false
+                    val ok = setMulticastLock(enable)
+                    result.success(ok)
                 }
                 else -> result.notImplemented()
             }
@@ -140,6 +149,7 @@ class MainActivity : FlutterFragmentActivity() {
                     val decodingMode = call.argument<String>("decodingMode") ?: "auto"
                     val allowSoftwareFallback = call.argument<Boolean>("allowSoftwareFallback") ?: true
                     val initialSourceIndex = call.argument<Int>("initialSourceIndex") ?: 0
+                    val sessionId = call.argument<Number>("sessionId")?.toLong() ?: (activePlayerSessionId + 1L)
 
                     // Persist settings and catalog in memory store (avoids Fragment Bundle 1MB Binder limit)
                     if (!isDlnaMode) {
@@ -180,7 +190,8 @@ class MainActivity : FlutterFragmentActivity() {
                                 name = name,
                                 index = index,
                                 isDlnaMode = isDlnaMode,
-                                initialSourceIndex = initialSourceIndex
+                                initialSourceIndex = initialSourceIndex,
+                                sessionId = sessionId
                             )
                             result.success(true)
                         } catch (e: Exception) {
@@ -215,6 +226,11 @@ class MainActivity : FlutterFragmentActivity() {
                 "setVolume" -> {
                     val volume = call.argument<Int>("volume") ?: 100
                     playerFragment?.setVolume(volume)
+                    result.success(true)
+                }
+                "setMute" -> {
+                    val muted = call.argument<Boolean>("muted") ?: false
+                    playerFragment?.setMute(muted)
                     result.success(true)
                 }
                 "getPlaybackState" -> {
@@ -381,12 +397,17 @@ class MainActivity : FlutterFragmentActivity() {
         name: String,
         index: Int,
         isDlnaMode: Boolean = false,
-        initialSourceIndex: Int = 0
+        initialSourceIndex: Int = 0,
+        sessionId: Long = activePlayerSessionId + 1L
     ) {
         Log.d(
             TAG,
-            "showPlayerFragment name=$name, index=$index, isDlnaMode=$isDlnaMode, sourceIndex=$initialSourceIndex, buffer=${TvPlayerSessionStore.bufferStrength}, decode=${TvPlayerSessionStore.decodingMode}"
+            "showPlayerFragment name=$name, index=$index, isDlnaMode=$isDlnaMode, sessionId=$sessionId, sourceIndex=$initialSourceIndex, buffer=${TvPlayerSessionStore.bufferStrength}, decode=${TvPlayerSessionStore.decodingMode}"
         )
+
+        // Detach previous fragment's close callback so replacing directly (e.g. DLNA next episode) never fires stale close
+        playerFragment?.onCloseListener = null
+        activePlayerSessionId = sessionId
 
         backPressedCallback.isEnabled = true
         enterImmersiveFullscreen()
@@ -401,13 +422,13 @@ class MainActivity : FlutterFragmentActivity() {
         ).apply {
             onCloseListener = {
                 runOnUiThread {
-                    hidePlayerFragment()
+                    hidePlayerFragment(expectedSessionId = sessionId)
                 }
             }
             onEnterMultiScreen = { channelIndex, sourceIndex ->
                 runOnUiThread {
                     if (TvPlayerSessionStore.urls.isNotEmpty() && TvPlayerSessionStore.names.isNotEmpty()) {
-                        hidePlayerFragment()
+                        hidePlayerFragment(expectedSessionId = sessionId)
                         showMultiScreenFragment(
                             initialChannelIndex = channelIndex,
                             restoreFromLocal = true,
@@ -423,19 +444,24 @@ class MainActivity : FlutterFragmentActivity() {
             .commitAllowingStateLoss()
     }
 
-    private fun hidePlayerFragment() {
-        Log.d(TAG, "hidePlayerFragment: isFromMultiScreen=$isFromMultiScreen")
+    private fun hidePlayerFragment(expectedSessionId: Long? = null) {
+        if (expectedSessionId != null && expectedSessionId != activePlayerSessionId) {
+            Log.d(TAG, "hidePlayerFragment: ignoring stale session $expectedSessionId (active=$activePlayerSessionId)")
+            return
+        }
+        val fragmentToHide = playerFragment ?: return
+        val closingSessionId = activePlayerSessionId
+        Log.d(TAG, "hidePlayerFragment: sessionId=$closingSessionId, isFromMultiScreen=$isFromMultiScreen")
 
-        val currentChannelIndex = playerFragment?.getCurrentChannelIndex() ?: -1
+        val currentChannelIndex = fragmentToHide.getCurrentChannelIndex()
         Log.d(TAG, "hidePlayerFragment: currentChannelIndex=$currentChannelIndex")
 
         backPressedCallback.isEnabled = false
 
-        playerFragment?.let {
-            supportFragmentManager.beginTransaction()
-                .remove(it)
-                .commitAllowingStateLoss()
-        }
+        fragmentToHide.onCloseListener = null
+        supportFragmentManager.beginTransaction()
+            .remove(fragmentToHide)
+            .commitAllowingStateLoss()
         playerFragment = null
         playerContainer?.visibility = View.GONE
 
@@ -445,7 +471,8 @@ class MainActivity : FlutterFragmentActivity() {
             "onPlayerClosed",
             mapOf(
                 "channelIndex" to currentChannelIndex,
-                "skipSave" to isFromMultiScreen
+                "skipSave" to isFromMultiScreen,
+                "sessionId" to closingSessionId
             )
         )
 
@@ -602,31 +629,29 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     private fun hideMultiScreenFragment(notifyFlutter: Boolean = true) {
+        val fragmentToHide = multiScreenFragment ?: return
         Log.d(TAG, "hideMultiScreenFragment: notifyFlutter=$notifyFlutter")
 
         val screenStates = mutableListOf<Int?>()
         val sourceIndexes = mutableListOf<Int>()
         var activeIndex = 0
-        multiScreenFragment?.let { fragment ->
-            for (i in 0..3) {
-                val state = fragment.getScreenState(i)
-                screenStates.add(state?.channelIndex?.takeIf { it >= 0 })
-                sourceIndexes.add(state?.currentSourceIndex?.coerceAtLeast(0) ?: 0)
-            }
-            activeIndex = fragment.getActiveScreenIndex()
+        for (i in 0..3) {
+            val state = fragmentToHide.getScreenState(i)
+            screenStates.add(state?.channelIndex?.takeIf { it >= 0 })
+            sourceIndexes.add(state?.currentSourceIndex?.coerceAtLeast(0) ?: 0)
         }
+        activeIndex = fragmentToHide.getActiveScreenIndex()
 
         backPressedCallback.isEnabled = false
 
-        multiScreenFragment?.let {
-            supportFragmentManager.beginTransaction()
-                .remove(it)
-                .commitAllowingStateLoss()
-        }
+        supportFragmentManager.beginTransaction()
+            .remove(fragmentToHide)
+            .commitAllowingStateLoss()
         multiScreenFragment = null
-        playerContainer?.visibility = View.GONE
-
-        exitImmersiveFullscreen()
+        if (playerFragment == null) {
+            playerContainer?.visibility = View.GONE
+            exitImmersiveFullscreen()
+        }
 
         if (notifyFlutter) {
             playerMethodChannel?.invokeMethod(
@@ -804,5 +829,37 @@ class MainActivity : FlutterFragmentActivity() {
         }
 
         startActivity(intent)
+    }
+
+    private fun setMulticastLock(enable: Boolean): Boolean {
+        return try {
+            if (enable) {
+                if (multicastLock == null) {
+                    val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                    multicastLock = wifiManager?.createMulticastLock("LotusIPTV_DLNA")?.apply {
+                        setReferenceCounted(false)
+                    }
+                }
+                if (multicastLock?.isHeld == false) {
+                    multicastLock?.acquire()
+                    Log.d(TAG, "DLNA MulticastLock acquired")
+                }
+                multicastLock?.isHeld == true
+            } else {
+                if (multicastLock?.isHeld == true) {
+                    multicastLock?.release()
+                    Log.d(TAG, "DLNA MulticastLock released")
+                }
+                true
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "setMulticastLock($enable) failed: ${e.message}")
+            false
+        }
+    }
+
+    override fun onDestroy() {
+        setMulticastLock(false)
+        super.onDestroy()
     }
 }

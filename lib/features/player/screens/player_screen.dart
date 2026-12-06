@@ -368,8 +368,10 @@ class _PlayerScreenState extends State<PlayerScreen>
           // Don't pop - wait for native player to close via callback
           // The native player is now a Fragment overlay, not a separate Activity
 
-          // 如果是 DLNA 投屏，启动状态同步定时器
-          _startDlnaSyncForNativePlayer();
+          // 仅在 DLNA 投屏模式下启动状态同步定时器（避免正常看 IPTV 直播时每秒轮询 MethodChannel）
+          if (isDlnaMode) {
+            _startDlnaSyncForNativePlayer();
+          }
           return;
         } else if (!launched && mounted) {
           // Native player failed to launch, fall back to Flutter player
@@ -433,7 +435,6 @@ class _PlayerScreenState extends State<PlayerScreen>
 
         try {
           final state = await NativePlayerChannel.getPlaybackState();
-          ServiceLocator.log.d('PlayerScreen: DLNA sync - state=$state');
           if (state != null) {
             final isPlaying = state['isPlaying'] as bool? ?? false;
             final position =
@@ -441,12 +442,14 @@ class _PlayerScreenState extends State<PlayerScreen>
             final duration =
                 Duration(milliseconds: (state['duration'] as int?) ?? 0);
             final stateStr = state['state'] as String? ?? 'unknown';
+            final muted = state['muted'] as bool?;
 
             dlnaProvider.syncPlayerState(
               isPlaying: isPlaying,
               isPaused: stateStr == 'paused',
               position: position,
               duration: duration,
+              muted: muted,
             );
           }
         } catch (e) {

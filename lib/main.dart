@@ -500,27 +500,36 @@ class _DlnaAwareAppState extends State<_DlnaAwareApp> with WindowListener {
   void _setupDlnaCallbacks() {
     final dlnaProvider = context.read<DlnaProvider>();
     dlnaProvider.onPlayRequested = _handleDlnaPlay;
+    dlnaProvider.onResumeRequested = _handleDlnaResume;
     dlnaProvider.onPauseRequested = _handleDlnaPause;
     dlnaProvider.onStopRequested = _handleDlnaStop;
     dlnaProvider.onSeekRequested = _handleDlnaSeek;
     dlnaProvider.onVolumeRequested = _handleDlnaVolume;
+    dlnaProvider.onMuteRequested = _handleDlnaMute;
+    dlnaProvider.onSessionEnded = () {
+      _currentDlnaUrl = null;
+    };
     ServiceLocator.log.d('Provider 已初始化，回调已设置', tag: 'DLNA');
   }
 
   void _handleDlnaPlay(String url, String? title) async {
-    // 如果已经在播放相同的 URL，不重复导航
+    // 如果已经在播放相同的 URL（例如手机端发起了恢复播放），直接恢复而非忽略或重载
     if (_currentDlnaUrl == url) {
+      _handleDlnaResume();
       return;
     }
 
-    // 停止当前播放（包括分屏模式）
+    // 停止当前播放（包括普通播放器与分屏模式）
     try {
-      final playerProvider = context.read<PlayerProvider>();
-      playerProvider.stop();
+      if (PlatformDetector.isTV && PlatformDetector.isAndroid) {
+        await NativePlayerChannel.closeMultiScreen();
+      } else {
+        final playerProvider = context.read<PlayerProvider>();
+        await playerProvider.stop();
 
-      // 停止分屏播放（等待完成）
-      final multiScreenProvider = context.read<MultiScreenProvider>();
-      await multiScreenProvider.clearAllScreens();
+        final multiScreenProvider = context.read<MultiScreenProvider>();
+        await multiScreenProvider.clearAllScreens();
+      }
     } catch (e) {
       ServiceLocator.log.d('停止当前播放失败 - $e', tag: 'DLNA');
     }
@@ -538,6 +547,19 @@ class _DlnaAwareAppState extends State<_DlnaAwareApp> with WindowListener {
         'channelLogo': null,
       },
     );
+  }
+
+  void _handleDlnaResume() {
+    try {
+      if (PlatformDetector.isTV && PlatformDetector.isAndroid) {
+        NativePlayerChannel.play();
+      } else {
+        final playerProvider = context.read<PlayerProvider>();
+        playerProvider.play();
+      }
+    } catch (e) {
+      // 忽略错误
+    }
   }
 
   void _handleDlnaPause() {
@@ -594,6 +616,21 @@ class _DlnaAwareAppState extends State<_DlnaAwareApp> with WindowListener {
       } else {
         final playerProvider = context.read<PlayerProvider>();
         playerProvider.setVolume(volume / 100.0);
+      }
+    } catch (e) {
+      // 忽略错误
+    }
+  }
+
+  void _handleDlnaMute(bool muted) {
+    try {
+      if (PlatformDetector.isTV && PlatformDetector.isAndroid) {
+        NativePlayerChannel.setMute(muted);
+      } else {
+        final playerProvider = context.read<PlayerProvider>();
+        if (playerProvider.isMuted != muted) {
+          playerProvider.toggleMute();
+        }
       }
     } catch (e) {
       // 忽略错误

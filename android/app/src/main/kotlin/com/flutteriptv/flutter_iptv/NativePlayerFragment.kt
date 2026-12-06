@@ -2904,6 +2904,8 @@ class NativePlayerFragment : Fragment() {
     }
 
     // DLNA control methods
+    private var isDlnaMuted = false
+
     fun pause() {
         activity?.runOnUiThread { player?.pause() }
     }
@@ -2913,22 +2915,39 @@ class NativePlayerFragment : Fragment() {
     }
 
     fun seekTo(positionMs: Long) {
-        activity?.runOnUiThread { player?.seekTo(positionMs) }
+        activity?.runOnUiThread { player?.seekTo(positionMs.coerceAtLeast(0L)) }
     }
 
     fun setVolume(volume: Int) {
         activity?.runOnUiThread {
             baseVolume = (volume / 100f).coerceIn(0f, 1f)
-            volumeBoostController.apply(player, baseVolume, volumeBoostDb)
+            if (volume > 0) {
+                isDlnaMuted = false
+            }
+            val effectiveVol = if (isDlnaMuted) 0f else baseVolume
+            volumeBoostController.apply(player, effectiveVol, volumeBoostDb)
+        }
+    }
+
+    fun setMute(muted: Boolean) {
+        activity?.runOnUiThread {
+            isDlnaMuted = muted
+            val effectiveVol = if (muted) 0f else baseVolume
+            volumeBoostController.apply(player, effectiveVol, volumeBoostDb)
         }
     }
 
     fun getPlaybackState(): Map<String, Any?> {
         val p = player
+        val rawPosition = p?.currentPosition ?: 0L
+        val safePosition = if (rawPosition > 0L && rawPosition != C.TIME_UNSET) rawPosition else 0L
+        val rawDuration = p?.duration ?: 0L
+        val safeDuration = if (rawDuration > 0L && rawDuration != C.TIME_UNSET) rawDuration else 0L
         return mapOf(
             "isPlaying" to (p?.isPlaying ?: false),
-            "position" to (p?.currentPosition ?: 0L),
-            "duration" to (p?.duration ?: 0L),
+            "position" to safePosition,
+            "duration" to safeDuration,
+            "muted" to isDlnaMuted,
             "fps" to frameRate,
             "state" to when (p?.playbackState) {
                 Player.STATE_IDLE -> "idle"

@@ -12,6 +12,8 @@ class NativePlayerChannel {
   static bool _initialized = false;
   static Function? _onPlayerClosedCallback;
   static Function? _onMultiScreenClosedCallback;
+  static int _playerSessionSeq = 0;
+  static int _activePlayerSessionId = 0;
   static FavoritesProvider? _favoritesProvider;
   static ChannelProvider? _channelProvider;
   static SettingsProvider? _settingsProvider;
@@ -33,11 +35,22 @@ class NativePlayerChannel {
     // Listen for player closed event from native
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'onPlayerClosed') {
-        ServiceLocator.log.d('NativePlayerChannel: Player closed from native');
+        final closedSessionId = call.arguments is Map
+            ? (call.arguments['sessionId'] as num?)?.toInt()
+            : null;
+        ServiceLocator.log.d(
+            'NativePlayerChannel: Player closed from native (sessionId=$closedSessionId, active=$_activePlayerSessionId)');
+        // Ignore stale close callbacks from an older session (e.g. DLNA switching episodes rapidly)
+        if (closedSessionId != null &&
+            _activePlayerSessionId > 0 &&
+            closedSessionId != _activePlayerSessionId) {
+          return;
+        }
         // 保存单频道播放状态
         _saveSingleChannelState(call.arguments);
-        _onPlayerClosedCallback?.call();
+        final callback = _onPlayerClosedCallback;
         _onPlayerClosedCallback = null;
+        callback?.call();
       } else if (call.method == 'onMultiScreenClosed') {
         ServiceLocator.log.d('NativePlayerChannel: Multi-screen closed from native');
         // 保存分屏状态
@@ -408,6 +421,8 @@ class NativePlayerChannel {
   }) async {
     try {
       init(); // Ensure initialized
+      final sessionId = ++_playerSessionSeq;
+      _activePlayerSessionId = sessionId;
       _onPlayerClosedCallback = onClosed;
 
       final favoriteIndexes = isDlnaMode ? const <int>[] : _getFavoriteIndexes();
@@ -445,6 +460,7 @@ class NativePlayerChannel {
         'decodingMode': decodingMode, // 传递解码模式
         'allowSoftwareFallback': allowSoftwareFallback, // 传递软解回退开关
         'initialSourceIndex': initialSourceIndex, // 传递初始源索引
+        'sessionId': sessionId, // 会话ID，避免快速切剧时旧回调误杀新会话
       });
       ServiceLocator.log.d('NativePlayerChannel: launch result=$result');
       return result ?? false;
@@ -497,6 +513,15 @@ class NativePlayerChannel {
       await _channel.invokeMethod('setVolume', {'volume': volume});
     } catch (e) {
       ServiceLocator.log.d('NativePlayerChannel: setVolume error: $e');
+    }
+  }
+
+  /// Set mute state (for DLNA RenderingControl SetMute)
+  static Future<void> setMute(bool muted) async {
+    try {
+      await _channel.invokeMethod('setMute', {'muted': muted});
+    } catch (e) {
+      ServiceLocator.log.d('NativePlayerChannel: setMute error: $e');
     }
   }
 

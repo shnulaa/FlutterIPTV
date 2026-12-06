@@ -109,6 +109,19 @@ class PlatformDetector {
       return false;
     }
   }
+
+  /// Acquire or release Android Wi-Fi MulticastLock for reliable SSDP/DLNA discovery
+  static Future<bool> setMulticastLock(bool enable) async {
+    if (!isAndroid) return false;
+    try {
+      final result = await _channel.invokeMethod<bool>('setMulticastLock', {'enable': enable});
+      ServiceLocator.log.d('PlatformDetector: setMulticastLock($enable) result: $result');
+      return result ?? false;
+    } catch (e) {
+      ServiceLocator.log.d('PlatformDetector: setMulticastLock error: $e');
+      return false;
+    }
+  }
 }
 
 enum PlatformType {
