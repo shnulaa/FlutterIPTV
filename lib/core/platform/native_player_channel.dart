@@ -44,7 +44,7 @@ class NativePlayerChannel {
         if (closedSessionId != null &&
             _activePlayerSessionId > 0 &&
             closedSessionId != _activePlayerSessionId) {
-          return;
+          return null;
         }
         // 保存单频道播放状态
         _saveSingleChannelState(call.arguments);
