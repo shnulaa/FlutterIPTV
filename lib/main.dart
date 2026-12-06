@@ -56,8 +56,11 @@ void main() async {
       }
     };
 
-    // Initialize MediaKit
-    MediaKit.ensureInitialized();
+    // Initialize MediaKit only on platforms that actually use libmpv
+    // (Android TV uses native Media3 ExoPlayer, skipping MediaKit saves startup time and RAM)
+    if (!(Platform.isAndroid && PlatformDetector.isTV)) {
+      MediaKit.ensureInitialized();
+    }
 
     // Initialize native player channel for Android TV
     NativePlayerChannel.init();
@@ -92,9 +95,6 @@ void main() async {
       });
     }
 
-    // Initialize PlatformDetector for settings page
-    await PlatformDetector.init();
-    
     // ✅ 初始化台标加载的HTTP连接池
     initializeLogoConnectionPool();
 

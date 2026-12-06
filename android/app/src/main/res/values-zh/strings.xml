@@ -18,9 +18,29 @@
     <string name="operation_failed">操作失败</string>
     <string name="now_playing">正在播放</string>
     <string name="up_next">即将播放</string>
-    <string name="controls_hint">频道键 切换频道/长按切换源 · ←→ 短按快退快进/长按持续 · 左键双击 分类 · OK 播放暂停/双击收藏/长按分屏</string>
+    <string name="controls_hint">上下键 换台/长按切源 · 左键 频道列表 · 右键/菜单 快捷设置 · 数字键 跳台 · OK 暂停/双击收藏/长按分屏</string>
     <string name="category">分类</string>
     <string name="channels">频道</string>
+    <string name="favorites_category">★ 我的收藏</string>
+    <string name="channel_not_found">频道 %d 不存在</string>
+    <string name="quick_menu_title">快捷设置</string>
+    <string name="quick_menu_source">切换线路</string>
+    <string name="quick_menu_single_source">单线路</string>
+    <string name="quick_menu_aspect_ratio">画面比例</string>
+    <string name="aspect_fit">适应</string>
+    <string name="aspect_zoom">填充</string>
+    <string name="aspect_fill">拉伸</string>
+    <string name="quick_menu_audio_track">音轨选择</string>
+    <string name="quick_menu_subtitles">字幕轨道</string>
+    <string name="quick_menu_decoding">解码模式</string>
+    <string name="quick_menu_multi_screen">多屏模式</string>
+    <string name="track_auto">自动</string>
+    <string name="track_off">关闭</string>
+    <string name="track_default">默认</string>
+    <string name="decode_auto">自动</string>
+    <string name="decode_hardware">硬解</string>
+    <string name="decode_software">软解</string>
+    <string name="source_cooldown_tag">冷却中</string>
     
     <!-- Multi-screen -->
     <string name="multi_screen_mode">分屏模式</string>

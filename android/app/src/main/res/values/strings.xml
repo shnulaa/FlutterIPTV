@@ -18,9 +18,29 @@
     <string name="operation_failed">Operation failed</string>
     <string name="now_playing">Now Playing</string>
     <string name="up_next">Up Next</string>
-    <string name="controls_hint">CH keys Switch/Long:Source · ←→ Short:Seek/Long:Continuous · Left Double:Category · OK Play/Double:Fav/Long:Multi</string>
+    <string name="controls_hint">CH Switch/Long:Source · ← Category · →/Menu Settings · 0-9 Jump · OK Play/Double:Fav/Long:Multi</string>
     <string name="category">Category</string>
     <string name="channels">Channels</string>
+    <string name="favorites_category">★ Favorites</string>
+    <string name="channel_not_found">Channel %d not found</string>
+    <string name="quick_menu_title">Quick Settings</string>
+    <string name="quick_menu_source">Switch Source</string>
+    <string name="quick_menu_single_source">Single</string>
+    <string name="quick_menu_aspect_ratio">Aspect Ratio</string>
+    <string name="aspect_fit">Fit</string>
+    <string name="aspect_zoom">Zoom</string>
+    <string name="aspect_fill">Stretch</string>
+    <string name="quick_menu_audio_track">Audio Track</string>
+    <string name="quick_menu_subtitles">Subtitles</string>
+    <string name="quick_menu_decoding">Decoding Mode</string>
+    <string name="quick_menu_multi_screen">Multi-screen</string>
+    <string name="track_auto">Auto</string>
+    <string name="track_off">Off</string>
+    <string name="track_default">Default</string>
+    <string name="decode_auto">Auto</string>
+    <string name="decode_hardware">Hardware</string>
+    <string name="decode_software">Software</string>
+    <string name="source_cooldown_tag">Cooldown</string>
     
     <!-- Multi-screen -->
     <string name="multi_screen_mode">Multi-screen Mode</string>

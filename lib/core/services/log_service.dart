@@ -5,6 +5,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as path;
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'native_log_channel.dart';
 import 'service_locator.dart';
 
 /// 日志级别
@@ -193,6 +194,9 @@ class LogService {
     _file = null;
     debugPrint('LogService: 开始重新初始化...');
     await init();
+    if (Platform.isAndroid) {
+      await NativeLogChannel.setLogLevel(level.name);
+    }
     debugPrint('LogService: 重新初始化完成，_logger = $_logger, _file = $_file');
   }
 

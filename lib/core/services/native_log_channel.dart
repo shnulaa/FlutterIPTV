@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/services.dart';
 import 'service_locator.dart';
 
@@ -24,6 +25,17 @@ class NativeLogChannel {
     });
 
     _initialized = true;
+    await setLogLevel(ServiceLocator.log.currentLevel.name);
+  }
+
+  /// 同步日志级别到 Android 原生层（off 时短路 MethodChannel 调用，零跨通道开销）
+  static Future<void> setLogLevel(String level) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod('setLogLevel', {'level': level});
+    } catch (_) {
+      // Ignore if channel is not ready yet
+    }
   }
 
   /// 处理原生日志

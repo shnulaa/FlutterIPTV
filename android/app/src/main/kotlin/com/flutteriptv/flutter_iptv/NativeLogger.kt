@@ -13,6 +13,8 @@ import io.flutter.plugin.common.MethodChannel
 object NativeLogger {
     private var methodChannel: MethodChannel? = null
     private var isInitialized = false
+    @Volatile
+    private var logLevel: String = "off"
     private val mainHandler = Handler(Looper.getMainLooper())
     
     /**
@@ -22,7 +24,24 @@ object NativeLogger {
     fun init(channel: MethodChannel) {
         methodChannel = channel
         isInitialized = true
-        Log.d("NativeLogger", "Native logger initialized")
+        Log.d("NativeLogger", "Native logger initialized (level=$logLevel)")
+    }
+
+    fun setLogLevel(level: String) {
+        val normalized = level.lowercase()
+        logLevel = when (normalized) {
+            "debug", "release", "off" -> normalized
+            else -> "off"
+        }
+        Log.d("NativeLogger", "Native logger level set to: $logLevel")
+    }
+
+    private fun shouldSendToFlutter(level: String): Boolean {
+        return when (logLevel) {
+            "debug" -> true
+            "release" -> level == "info" || level == "warning" || level == "error"
+            else -> false
+        }
     }
     
     /**
@@ -69,7 +88,7 @@ object NativeLogger {
      * 发送日志到 Flutter（在主线程执行）
      */
     private fun sendToFlutter(level: String, tag: String, message: String) {
-        if (!isInitialized || methodChannel == null) {
+        if (!isInitialized || methodChannel == null || !shouldSendToFlutter(level)) {
             return
         }
         

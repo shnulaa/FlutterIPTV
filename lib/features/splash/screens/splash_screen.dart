@@ -42,8 +42,12 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
 
   Future<void> _startAnimations() async {
     _logoController.forward();
-    await Future.delayed(const Duration(milliseconds: 600));
-    _textController.forward();
+    // Run logo text fade-in and app initialization in parallel instead of blocking 600ms first
+    Future.delayed(const Duration(milliseconds: 250), () {
+      if (mounted) {
+        _textController.forward();
+      }
+    });
     await _initializeApp();
   }
 
@@ -86,8 +90,13 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
       ServiceLocator.log.e('应用初始化失败', tag: 'SplashScreen', error: e);
     }
 
-    // Ensure minimum splash display time
-    await Future.delayed(const Duration(milliseconds: 1500));
+    // Only wait for remaining minimum splash duration instead of unconditionally sleeping 1500ms
+    final elapsedMs = DateTime.now().difference(startTime).inMilliseconds;
+    final minDisplayMs = PlatformDetector.isTV ? 450 : 700;
+    final remainingMs = minDisplayMs - elapsedMs;
+    if (remainingMs > 0) {
+      await Future.delayed(Duration(milliseconds: remainingMs));
+    }
 
     if (mounted) {
       // 使用 pushReplacementNamed 替换 splash，这样退出时不会显示 splash

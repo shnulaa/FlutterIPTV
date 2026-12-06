@@ -53,6 +53,16 @@ class MainActivity : FlutterFragmentActivity() {
         // Initialize Native Logger
         val logChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, LOG_CHANNEL)
         NativeLogger.init(logChannel)
+        logChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "setLogLevel" -> {
+                    val level = call.argument<String>("level") ?: "off"
+                    NativeLogger.setLogLevel(level)
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
 
         // Platform detection channel
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
@@ -113,6 +123,7 @@ class MainActivity : FlutterFragmentActivity() {
                     val logos = call.argument<List<String>>("logos")
                     val epgIds = call.argument<List<String>>("epgIds")
                     val isSeekable = call.argument<List<Boolean>>("isSeekable")
+                    val favoriteIndexes = call.argument<List<Int>>("favoriteIndexes")
                     val isDlnaMode = call.argument<Boolean>("isDlnaMode") ?: false
                     val bufferStrength = call.argument<String>("bufferStrength") ?: "fast"
                     val showFps = call.argument<Boolean>("showFps") ?: true
@@ -132,6 +143,7 @@ class MainActivity : FlutterFragmentActivity() {
                     // Persist settings and catalog in memory store (avoids Fragment Bundle 1MB Binder limit)
                     if (!isDlnaMode) {
                         TvPlayerSessionStore.updateCatalog(urls, names, groups, sources, logos, epgIds, isSeekable)
+                        TvPlayerSessionStore.updateFavorites(favoriteIndexes)
                     }
                     TvPlayerSessionStore.bufferStrength = bufferStrength
                     TvPlayerSessionStore.showFps = showFps
@@ -621,6 +633,10 @@ class MainActivity : FlutterFragmentActivity() {
         if (playerFragment != null && playerContainer?.visibility == View.VISIBLE) {
             if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE) {
                 playerFragment?.handleBackKey()
+                return true
+            }
+            if (keyCode == KeyEvent.KEYCODE_MENU) {
+                playerFragment?.toggleQuickMenu()
                 return true
             }
         }

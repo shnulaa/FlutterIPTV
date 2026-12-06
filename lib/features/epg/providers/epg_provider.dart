@@ -35,7 +35,7 @@ class EpgProvider extends ChangeNotifier {
     }
   }
 
-  Future<bool> loadEpg(String url, {String? fallbackUrl, bool silent = true}) async {
+  Future<bool> loadEpg(String url, {String? fallbackUrl, bool silent = true, bool forceRefresh = false}) async {
     // Don't block if already loading
     if (_isLoading) {
       ServiceLocator.log.d('EPG: Already loading, skipping');
@@ -55,7 +55,7 @@ class EpgProvider extends ChangeNotifier {
     try {
       // Try primary URL first
       ServiceLocator.log.d('EPG: Attempting to load from primary URL: $url');
-      success = await _epgService.loadFromUrl(url);
+      success = await _epgService.loadFromUrl(url, forceRefresh: forceRefresh);
       
       if (success) {
         _lastUpdate = DateTime.now();
@@ -63,7 +63,7 @@ class EpgProvider extends ChangeNotifier {
       } else if (fallbackUrl != null && fallbackUrl.isNotEmpty && fallbackUrl != url) {
         // If primary failed and fallback is available, try fallback
         ServiceLocator.log.d('EPG: Primary URL failed, trying fallback URL: $fallbackUrl');
-        success = await _epgService.loadFromUrl(fallbackUrl);
+        success = await _epgService.loadFromUrl(fallbackUrl, forceRefresh: forceRefresh);
         
         if (success) {
           _lastUpdate = DateTime.now();
@@ -115,8 +115,8 @@ class EpgProvider extends ChangeNotifier {
     final prefs = ServiceLocator.prefs;
     final url = prefs.getString('epg_url');
     if (url != null && url.isNotEmpty) {
-      // User-initiated refresh, show loading state
-      await loadEpg(url, silent: false);
+      // User-initiated refresh: bypass local disk cache and show loading state
+      await loadEpg(url, silent: false, forceRefresh: true);
     }
   }
 }

@@ -396,6 +396,7 @@ class PlayerProvider extends ChangeNotifier {
   }
 
   void _initMediaKitPlayer({bool useSoftwareDecoding = false, String bufferStrength = 'fast'}) {
+    MediaKit.ensureInitialized();
     _mediaKitPlayer?.dispose();
     _debugInfoTimer?.cancel();
     // Load decoding settings (overridden by explicit useSoftwareDecoding)

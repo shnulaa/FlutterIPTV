@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart' as io_client;
 import 'dart:io';
 import '../models/channel.dart';
+import '../platform/platform_detector.dart';
 import '../services/service_locator.dart';
 import '../utils/throttled_state_mixin.dart';
 
@@ -36,17 +37,17 @@ import '../utils/throttled_state_mixin.dart';
 //
 // ========================================
 
-/// HTTP 连接池配置
+/// HTTP 连接池配置（TV 端限制连接数，防止低内存电视掉帧/OOM）
 class _HttpPoolConfig {
-  static const int maxConnectionsPerHost = 50; // 每个主机最多连接数
-  static const Duration connectionTimeout = Duration(seconds: 5); // 连接超时
-  static const Duration idleTimeout = Duration(seconds: 30); // 空闲连接保持时间
+  static int get maxConnectionsPerHost => PlatformDetector.isTV ? 8 : 16;
+  static const Duration connectionTimeout = Duration(seconds: 4);
+  static const Duration idleTimeout = Duration(seconds: 30);
 }
 
 /// 台标加载并发控制配置
 class _LogoLoadConfig {
-  static const int maxConcurrentLoads = 50; // 最大并发加载数
-  static const int maxQueueSize = 1000; // 最大队列大小
+  static int get maxConcurrentLoads => PlatformDetector.isTV ? 8 : 16;
+  static const int maxQueueSize = 120;
 }
 
 // ========================================
@@ -109,6 +110,8 @@ class _TimeoutHttpClient extends http.BaseClient {
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) {
+    final userAgent = ServiceLocator.settings?.userAgent ?? 'Wget/1.21.3';
+    request.headers['User-Agent'] = userAgent;
     return _pooledClient.send(request).timeout(timeout);
   }
 
@@ -172,7 +175,7 @@ class _LogoStateManager {
   final ValueNotifier<bool> scrollingNotifier = ValueNotifier(false);
 
   // 并发控制：限制同时加载的台标数量
-  static const int _maxConcurrentLoads = _LogoLoadConfig.maxConcurrentLoads;
+  static int get _maxConcurrentLoads => _LogoLoadConfig.maxConcurrentLoads;
   static const int _maxQueueSize = _LogoLoadConfig.maxQueueSize;
   int _currentLoadingCount = 0;
   final List<Function> _pendingLoads = [];
@@ -391,51 +394,53 @@ class _ChannelLogoWidgetState extends State<ChannelLogoWidget> with ThrottledSta
     }
   }
 
+  int _calcCacheWidth(double? logicalSize) {
+    if (logicalSize == null || !logicalSize.isFinite || logicalSize <= 0) {
+      return 160;
+    }
+    return (logicalSize * 2).round().clamp(48, 240);
+  }
+
   Widget _buildLogo(String? logoUrl, {bool isM3uLogo = false}) {
     if (logoUrl == null || logoUrl.isEmpty) {
       return _buildPlaceholder();
     }
 
+    final cacheWidth = _calcCacheWidth(widget.width);
+
     // Check if this is a local asset path
     if (logoUrl.startsWith('assets/')) {
-      // Use Image.asset for local assets
-      // ServiceLocator.log.d('[ChannelLogo] 加载本地asset: $logoUrl (${widget.channel.name})');
       return Image.asset(
         logoUrl,
         width: widget.width,
         height: widget.height,
+        cacheWidth: cacheWidth,
         fit: widget.fit,
         errorBuilder: (context, error, stackTrace) {
-          // If local asset fails, show placeholder
           ServiceLocator.log.w('[ChannelLogo] 本地asset加载失败: $logoUrl - $error');
           return _buildPlaceholder();
         },
       );
     }
 
-    // Use CachedNetworkImage for network URLs (M3U logos)
+    // Use CachedNetworkImage for network URLs (M3U logos) with Keep-Alive pool & downsampled GPU texture
     return CachedNetworkImage(
       imageUrl: logoUrl,
       width: widget.width,
       height: widget.height,
+      memCacheWidth: cacheWidth,
       fit: widget.fit,
-      cacheManager: LogoCacheManager(), // 使用自定义缓存管理器
+      cacheManager: LogoCacheManager(),
       placeholder: (context, url) => _buildPlaceholder(),
       errorWidget: (context, url, error) {
         if (isM3uLogo) {
           _onM3uLogoError();
-          
-          // ✅ 不再在errorWidget中发起新的网络请求
-          // 只标记失败状态，下次rebuild时会自动加载fallback（本地asset）
           ServiceLocator.log.d('[ChannelLogo] M3U台标失败，标记失败状态 - ${widget.channel.name}');
         }
         return _buildPlaceholder();
       },
-      httpHeaders: const {
-        'Connection': 'close',
-      },
-      fadeInDuration: const Duration(milliseconds: 200),
-      fadeOutDuration: const Duration(milliseconds: 200),
+      fadeInDuration: const Duration(milliseconds: 120),
+      fadeOutDuration: const Duration(milliseconds: 120),
     );
   }
 
@@ -448,9 +453,9 @@ class _ChannelLogoWidgetState extends State<ChannelLogoWidget> with ThrottledSta
       ),
       child: Image.asset(
         'assets/images/default_logo.png',
+        cacheWidth: _calcCacheWidth(widget.width),
         fit: BoxFit.contain,
         errorBuilder: (context, error, stackTrace) {
-          // 如果默认图片也加载失败，显示图标
           return Icon(
             Icons.tv,
             size: (widget.width ?? 48) * 0.5,

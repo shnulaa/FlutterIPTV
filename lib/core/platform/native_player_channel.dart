@@ -61,8 +61,23 @@ class NativePlayerChannel {
         // Native player requests to add watch history
         final channelIndex = call.arguments['channelIndex'] as int?;
         return _addWatchHistory(channelIndex);
+      } else if (call.method == 'getFavoriteIndexes') {
+        return _getFavoriteIndexes();
       }
     });
+  }
+
+  static List<int> _getFavoriteIndexes() {
+    if (_favoritesProvider == null || _channelProvider == null) return const [];
+    final channels = _channelProvider!.allChannels;
+    final result = <int>[];
+    for (int i = 0; i < channels.length; i++) {
+      final id = channels[i].id;
+      if (id != null && _favoritesProvider!.isFavorite(id)) {
+        result.add(i);
+      }
+    }
+    return result;
   }
 
   static Map<String, dynamic>? _getEpgInfo(String? epgId, String? channelName) {
@@ -351,8 +366,10 @@ class NativePlayerChannel {
       init(); // Ensure initialized
       _onPlayerClosedCallback = onClosed;
 
+      final favoriteIndexes = isDlnaMode ? const <int>[] : _getFavoriteIndexes();
+
       ServiceLocator.log.d(
-          'NativePlayerChannel: launching player with url=$url, name=$name, index=$index, channels=${urls?.length ?? 0}, isDlna=$isDlnaMode, buffer=$bufferStrength, volumeBoost=$volumeBoostDb, decodingMode=$decodingMode, allowSoftwareFallback=$allowSoftwareFallback, progressBarMode=$progressBarMode, seekStepSeconds=$seekStepSeconds, showChannelName=$showChannelName, userAgent=$userAgent, showUserAgent=$showUserAgent');
+          'NativePlayerChannel: launching player with url=$url, name=$name, index=$index, channels=${urls?.length ?? 0}, favorites=${favoriteIndexes.length}, isDlna=$isDlnaMode, buffer=$bufferStrength, volumeBoost=$volumeBoostDb, decodingMode=$decodingMode, allowSoftwareFallback=$allowSoftwareFallback, progressBarMode=$progressBarMode, seekStepSeconds=$seekStepSeconds, showChannelName=$showChannelName, userAgent=$userAgent, showUserAgent=$showUserAgent');
       final result = await _channel.invokeMethod<bool>('launchPlayer', {
         'url': url,
         'name': name,
@@ -364,6 +381,7 @@ class NativePlayerChannel {
         'logos': logos, // 传递每个频道的台标URL
         'epgIds': epgIds, // 传递每个频道的EPG ID
         'isSeekable': isSeekable, // 传递每个频道是否可拖动
+        'favoriteIndexes': favoriteIndexes, // 传递收藏频道索引（用于在播放器分类栏置顶显示）
         'isDlnaMode': isDlnaMode,
         'bufferStrength': bufferStrength,
         'showFps': showFps,

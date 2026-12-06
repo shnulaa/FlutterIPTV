@@ -24,14 +24,18 @@ import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import java.net.URI
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -74,6 +78,15 @@ class NativePlayerFragment : Fragment() {
     private lateinit var channelList: RecyclerView
     private lateinit var channelListTitle: TextView
 
+    // Number-key jump overlay & Quick Settings menu views
+    private lateinit var channelNumberOverlay: View
+    private lateinit var channelNumberText: TextView
+    private lateinit var channelNumberName: TextView
+    private lateinit var quickMenuPanel: View
+    private lateinit var quickMenuTitle: TextView
+    private lateinit var quickMenuSubtitle: TextView
+    private lateinit var quickMenuList: RecyclerView
+
     // OSD views
     private lateinit var fpsText: TextView
     private lateinit var clockText: TextView
@@ -103,6 +116,7 @@ class NativePlayerFragment : Fragment() {
     private var volumeBoostDb: Int = 0
     private var decodingMode: String = "auto"
     private var allowSoftwareFallback: Boolean = true
+    private var aspectResizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT
     private var baseVolume: Float = 1.0f
     private val volumeBoostController = TvPlayerCore.VolumeBoostController()
 
@@ -154,11 +168,23 @@ class NativePlayerFragment : Fragment() {
     private var channelEpgIds: ArrayList<String> = arrayListOf()
     private var channelIsSeekable: ArrayList<Boolean> = arrayListOf()
 
-    // Category state
+    // Category & Quick Menu state
+    private enum class QuickMenuPage { ROOT, SOURCE, ASPECT, AUDIO, SUBTITLE, DECODING }
     private var categories: MutableList<CategoryItem> = mutableListOf()
     private var selectedCategoryIndex: Int = -1
     private var categoryPanelVisible = false
     private var showingChannelList = false
+    private var quickMenuVisible = false
+    private var quickMenuPage = QuickMenuPage.ROOT
+    private var quickMenuItems: List<QuickMenuItem> = emptyList()
+
+    // Number-key channel jump & zapping debounce state
+    private val numberInputBuffer = StringBuilder()
+    private var numberInputCommitRunnable: Runnable? = null
+    private var channelSwitchDebounceRunnable: Runnable? = null
+    private val NUMBER_INPUT_TIMEOUT_MS = 1500L
+    private val MAX_NUMBER_INPUT_DIGITS = 4
+    private val CHANNEL_SWITCH_DEBOUNCE_MS = 280L
 
     // Async generation & source switching state
     @Volatile
@@ -272,6 +298,7 @@ class NativePlayerFragment : Fragment() {
         volumeBoostDb = TvPlayerSessionStore.volumeBoostDb
         decodingMode = TvPlayerSessionStore.decodingMode
         allowSoftwareFallback = TvPlayerSessionStore.allowSoftwareFallback
+        aspectResizeMode = TvPlayerSessionStore.aspectResizeMode
 
         if (isDlnaMode) {
             channelUrls = arrayListOf(currentUrl)
@@ -295,11 +322,13 @@ class NativePlayerFragment : Fragment() {
         bindViews(view)
         setupProgressBar()
         setupCategoryPanel()
+        setupQuickMenu()
 
         channelNameText.text = currentName
         updateStatus("Loading")
         backButton.setOnClickListener { closePlayer() }
         playerView.useController = false
+        playerView.resizeMode = aspectResizeMode
         updateProgressBarVisibility()
 
         view.isFocusableInTouchMode = true
@@ -345,6 +374,14 @@ class NativePlayerFragment : Fragment() {
         categoryList = view.findViewById(R.id.category_list)
         channelList = view.findViewById(R.id.channel_list)
         channelListTitle = view.findViewById(R.id.channel_list_title)
+
+        channelNumberOverlay = view.findViewById(R.id.channel_number_overlay)
+        channelNumberText = view.findViewById(R.id.channel_number_text)
+        channelNumberName = view.findViewById(R.id.channel_number_name)
+        quickMenuPanel = view.findViewById(R.id.quick_menu_panel)
+        quickMenuTitle = view.findViewById(R.id.quick_menu_title)
+        quickMenuSubtitle = view.findViewById(R.id.quick_menu_subtitle)
+        quickMenuList = view.findViewById(R.id.quick_menu_list)
 
         epgContainer = view.findViewById(R.id.epg_container)
         epgCurrentContainer = view.findViewById(R.id.epg_current_container)
@@ -536,6 +573,19 @@ class NativePlayerFragment : Fragment() {
 
     private fun buildCategories() {
         categories.clear()
+        if (!isDlnaMode) {
+            val favIndices = TvPlayerSessionStore.getFavoriteSnapshot().filter { it in channelNames.indices }
+            if (favIndices.isNotEmpty()) {
+                categories.add(
+                    CategoryItem(
+                        name = getString(R.string.favorites_category),
+                        count = favIndices.size,
+                        isFavorites = true
+                    )
+                )
+            }
+        }
+
         val groupOrder = mutableListOf<String>()
         val groupMap = mutableMapOf<String, Int>()
         val uncategorized = getString(R.string.uncategorized)
@@ -549,7 +599,7 @@ class NativePlayerFragment : Fragment() {
         }
 
         for (name in groupOrder) {
-            categories.add(CategoryItem(name, groupMap[name] ?: 0))
+            categories.add(CategoryItem(name, groupMap[name] ?: 0, isFavorites = false))
         }
     }
 
@@ -570,16 +620,29 @@ class NativePlayerFragment : Fragment() {
 
         val channelsInCategory = mutableListOf<ChannelItem>()
         var currentChannelPositionInList = -1
-        val uncategorizedStr = getString(R.string.uncategorized)
 
-        for (i in channelGroups.indices) {
-            val groupName = channelGroups[i].ifEmpty { uncategorizedStr }
-            if (groupName == category.name) {
-                val isPlaying = i == currentIndex
-                if (isPlaying) currentChannelPositionInList = channelsInCategory.size
-                channelsInCategory.add(
-                    ChannelItem(i, channelNames.getOrElse(i) { "Channel $i" }, isPlaying)
-                )
+        if (category.isFavorites) {
+            val favIndices = TvPlayerSessionStore.getFavoriteSnapshot()
+            for (i in favIndices) {
+                if (i in channelNames.indices) {
+                    val isPlaying = i == currentIndex
+                    if (isPlaying) currentChannelPositionInList = channelsInCategory.size
+                    channelsInCategory.add(
+                        ChannelItem(i, channelNames.getOrElse(i) { "Channel ${i + 1}" }, isPlaying)
+                    )
+                }
+            }
+        } else {
+            val uncategorizedStr = getString(R.string.uncategorized)
+            for (i in channelGroups.indices) {
+                val groupName = channelGroups[i].ifEmpty { uncategorizedStr }
+                if (groupName == category.name) {
+                    val isPlaying = i == currentIndex
+                    if (isPlaying) currentChannelPositionInList = channelsInCategory.size
+                    channelsInCategory.add(
+                        ChannelItem(i, channelNames.getOrElse(i) { "Channel ${i + 1}" }, isPlaying)
+                    )
+                }
             }
         }
 
@@ -591,12 +654,12 @@ class NativePlayerFragment : Fragment() {
 
             override fun onBindViewHolder(holder: ChannelViewHolder, position: Int) {
                 val item = channelsInCategory[position]
-                holder.nameText.text = item.name
+                holder.nameText.text = "${item.index + 1}. ${item.name}"
                 holder.playingIcon.visibility = if (item.isPlaying) View.VISIBLE else View.GONE
                 holder.nameText.setTextColor(if (item.isPlaying) 0xFFE91E63.toInt() else 0xFFFFFFFF.toInt())
 
                 holder.itemView.setOnClickListener {
-                    switchChannel(item.index)
+                    switchChannel(item.index, immediate = true)
                     hideCategoryPanel()
                 }
 
@@ -647,6 +710,10 @@ class NativePlayerFragment : Fragment() {
     }
 
     private fun showCategoryPanel() {
+        cancelNumberKeyInput()
+        if (quickMenuVisible) hideQuickMenu()
+
+        buildCategories()
         categoryPanelVisible = true
         showingChannelList = false
         categoryPanel.visibility = View.VISIBLE
@@ -658,7 +725,7 @@ class NativePlayerFragment : Fragment() {
             null
         }
         val categoryIndex = if (currentGroup != null) {
-            categories.indexOfFirst { it.name == currentGroup }
+            categories.indexOfFirst { !it.isFavorites && it.name == currentGroup }
         } else {
             -1
         }
@@ -690,7 +757,641 @@ class NativePlayerFragment : Fragment() {
         scheduleHideControls()
     }
 
+    // ==================== Quick Settings Menu (Source / Aspect / Audio / Subtitle / Decode) ====================
+
+    private fun setupQuickMenu() {
+        quickMenuList.layoutManager = LinearLayoutManager(requireContext())
+        quickMenuList.itemAnimator = null
+    }
+
+    fun toggleQuickMenu() {
+        if (!isAdded || view == null) return
+        if (quickMenuVisible) hideQuickMenu() else showQuickMenu()
+    }
+
+    private fun showQuickMenu() {
+        cancelNumberKeyInput()
+        if (categoryPanelVisible) hideCategoryPanel()
+
+        quickMenuVisible = true
+        quickMenuPanel.visibility = View.VISIBLE
+        hideControlsRunnable?.let { handler.removeCallbacks(it) }
+        renderQuickMenuPage(QuickMenuPage.ROOT)
+    }
+
+    private fun hideQuickMenu() {
+        quickMenuVisible = false
+        quickMenuPage = QuickMenuPage.ROOT
+        quickMenuPanel.visibility = View.GONE
+        view?.requestFocus()
+        scheduleHideControls()
+    }
+
+    private fun renderQuickMenuPage(page: QuickMenuPage) {
+        quickMenuPage = page
+        val sources = getCurrentSources()
+
+        when (page) {
+            QuickMenuPage.ROOT -> {
+                quickMenuTitle.text = getString(R.string.quick_menu_title)
+                quickMenuSubtitle.text = currentName
+                quickMenuSubtitle.visibility = if (currentName.isNotEmpty()) View.VISIBLE else View.GONE
+
+                val items = mutableListOf<QuickMenuItem>()
+                val sourceVal = if (sources.size > 1) {
+                    getString(R.string.source_indicator, currentSourceIndex + 1, sources.size)
+                } else {
+                    getString(R.string.quick_menu_single_source)
+                }
+                items.add(
+                    QuickMenuItem(
+                        title = getString(R.string.quick_menu_source),
+                        value = sourceVal,
+                        onClick = {
+                            if (sources.size > 1) {
+                                renderQuickMenuPage(QuickMenuPage.SOURCE)
+                            } else if (isAdded) {
+                                Toast.makeText(requireContext(), "当前频道只有一个源", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    )
+                )
+                items.add(
+                    QuickMenuItem(
+                        title = getString(R.string.quick_menu_aspect_ratio),
+                        value = getAspectRatioLabel(aspectResizeMode),
+                        onClick = { renderQuickMenuPage(QuickMenuPage.ASPECT) }
+                    )
+                )
+                items.add(
+                    QuickMenuItem(
+                        title = getString(R.string.quick_menu_audio_track),
+                        value = getCurrentAudioTrackSummary(),
+                        onClick = { renderQuickMenuPage(QuickMenuPage.AUDIO) }
+                    )
+                )
+                items.add(
+                    QuickMenuItem(
+                        title = getString(R.string.quick_menu_subtitles),
+                        value = getCurrentSubtitleSummary(),
+                        onClick = { renderQuickMenuPage(QuickMenuPage.SUBTITLE) }
+                    )
+                )
+                items.add(
+                    QuickMenuItem(
+                        title = getString(R.string.quick_menu_decoding),
+                        value = getDecodingModeLabel(decodingMode),
+                        onClick = { renderQuickMenuPage(QuickMenuPage.DECODING) }
+                    )
+                )
+                if (!isDlnaMode && channelUrls.isNotEmpty()) {
+                    items.add(
+                        QuickMenuItem(
+                            title = getString(R.string.quick_menu_multi_screen),
+                            value = "2×2",
+                            onClick = {
+                                hideQuickMenu()
+                                onEnterMultiScreen?.invoke(currentIndex, currentSourceIndex)
+                            }
+                        )
+                    )
+                }
+                bindQuickMenuItems(items, focusIndex = 0)
+            }
+            QuickMenuPage.SOURCE -> {
+                quickMenuTitle.text = getString(R.string.quick_menu_source)
+                quickMenuSubtitle.text = currentName
+                quickMenuSubtitle.visibility = View.VISIBLE
+
+                val items = sources.mapIndexed { idx, url ->
+                    val isSelected = idx == currentSourceIndex
+                    val hostHint = extractHostLabel(url)
+                    val valueTag = when {
+                        isSelected -> "✓"
+                        SourceHealthStore.isInCooldown(url) -> getString(R.string.source_cooldown_tag)
+                        else -> ""
+                    }
+                    QuickMenuItem(
+                        title = getString(R.string.source_indicator, idx + 1, sources.size),
+                        subtitle = hostHint,
+                        value = valueTag,
+                        selected = isSelected,
+                        onClick = {
+                            if (idx != currentSourceIndex) {
+                                switchToSpecificSource(idx)
+                            }
+                            hideQuickMenu()
+                        }
+                    )
+                }
+                bindQuickMenuItems(items, focusIndex = currentSourceIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0)))
+            }
+            QuickMenuPage.ASPECT -> {
+                quickMenuTitle.text = getString(R.string.quick_menu_aspect_ratio)
+                quickMenuSubtitle.visibility = View.GONE
+
+                val modes = listOf(
+                    AspectRatioFrameLayout.RESIZE_MODE_FIT to getString(R.string.aspect_fit),
+                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM to getString(R.string.aspect_zoom),
+                    AspectRatioFrameLayout.RESIZE_MODE_FILL to getString(R.string.aspect_fill)
+                )
+                val items = modes.map { (mode, label) ->
+                    val isSelected = aspectResizeMode == mode
+                    QuickMenuItem(
+                        title = label,
+                        value = if (isSelected) "✓" else "",
+                        selected = isSelected,
+                        onClick = {
+                            aspectResizeMode = mode
+                            TvPlayerSessionStore.aspectResizeMode = mode
+                            playerView.resizeMode = mode
+                            renderQuickMenuPage(QuickMenuPage.ASPECT)
+                        }
+                    )
+                }
+                val selectedIdx = modes.indexOfFirst { it.first == aspectResizeMode }.coerceAtLeast(0)
+                bindQuickMenuItems(items, focusIndex = selectedIdx)
+            }
+            QuickMenuPage.AUDIO -> {
+                quickMenuTitle.text = getString(R.string.quick_menu_audio_track)
+                quickMenuSubtitle.visibility = View.GONE
+
+                val audioEntries = collectTracks(C.TRACK_TYPE_AUDIO)
+                val overrides = player?.trackSelectionParameters?.overrides
+                val hasExplicitOverride = overrides?.values?.any { it.type == C.TRACK_TYPE_AUDIO } == true
+                val items = mutableListOf<QuickMenuItem>()
+                items.add(
+                    QuickMenuItem(
+                        title = getString(R.string.track_auto),
+                        value = if (!hasExplicitOverride) "✓" else "",
+                        selected = !hasExplicitOverride,
+                        onClick = {
+                            clearTrackOverride(C.TRACK_TYPE_AUDIO)
+                            renderQuickMenuPage(QuickMenuPage.AUDIO)
+                        }
+                    )
+                )
+                audioEntries.forEachIndexed { idx, entry ->
+                    val isSelected = hasExplicitOverride &&
+                        overrides?.get(entry.mediaTrackGroup)?.trackIndices?.contains(entry.trackIndex) == true
+                    items.add(
+                        QuickMenuItem(
+                            title = formatAudioTrackLabel(entry.format, idx + 1),
+                            subtitle = formatCodecHint(entry.format),
+                            value = if (isSelected) "✓" else "",
+                            selected = isSelected,
+                            onClick = {
+                                selectTrackOverride(C.TRACK_TYPE_AUDIO, entry.mediaTrackGroup, entry.trackIndex)
+                                renderQuickMenuPage(QuickMenuPage.AUDIO)
+                            }
+                        )
+                    )
+                }
+                val selectedIdx = items.indexOfFirst { it.selected }.coerceAtLeast(0)
+                bindQuickMenuItems(items, focusIndex = selectedIdx)
+            }
+            QuickMenuPage.SUBTITLE -> {
+                quickMenuTitle.text = getString(R.string.quick_menu_subtitles)
+                quickMenuSubtitle.visibility = View.GONE
+
+                val textEntries = collectTracks(C.TRACK_TYPE_TEXT)
+                val overrides = player?.trackSelectionParameters?.overrides
+                val hasTextOverride = overrides?.values?.any { it.type == C.TRACK_TYPE_TEXT } == true
+                val isDisabled = player?.trackSelectionParameters?.disabledTrackTypes?.contains(C.TRACK_TYPE_TEXT) == true
+                val anySelected = !isDisabled && textEntries.any { entry ->
+                    if (hasTextOverride) {
+                        overrides?.get(entry.mediaTrackGroup)?.trackIndices?.contains(entry.trackIndex) == true
+                    } else {
+                        entry.isSelected
+                    }
+                }
+                val items = mutableListOf<QuickMenuItem>()
+                items.add(
+                    QuickMenuItem(
+                        title = getString(R.string.track_off),
+                        value = if (isDisabled || !anySelected) "✓" else "",
+                        selected = isDisabled || !anySelected,
+                        onClick = {
+                            disableTrackType(C.TRACK_TYPE_TEXT)
+                            renderQuickMenuPage(QuickMenuPage.SUBTITLE)
+                        }
+                    )
+                )
+                textEntries.forEachIndexed { idx, entry ->
+                    val isSelected = !isDisabled && if (hasTextOverride) {
+                        overrides?.get(entry.mediaTrackGroup)?.trackIndices?.contains(entry.trackIndex) == true
+                    } else {
+                        entry.isSelected
+                    }
+                    items.add(
+                        QuickMenuItem(
+                            title = formatTextTrackLabel(entry.format, idx + 1),
+                            value = if (isSelected) "✓" else "",
+                            selected = isSelected,
+                            onClick = {
+                                selectTrackOverride(C.TRACK_TYPE_TEXT, entry.mediaTrackGroup, entry.trackIndex)
+                                renderQuickMenuPage(QuickMenuPage.SUBTITLE)
+                            }
+                        )
+                    )
+                }
+                val selectedIdx = items.indexOfFirst { it.selected }.coerceAtLeast(0)
+                bindQuickMenuItems(items, focusIndex = selectedIdx)
+            }
+            QuickMenuPage.DECODING -> {
+                quickMenuTitle.text = getString(R.string.quick_menu_decoding)
+                quickMenuSubtitle.visibility = View.GONE
+
+                val modes = listOf(
+                    "auto" to getString(R.string.decode_auto),
+                    "hardware" to getString(R.string.decode_hardware),
+                    "software" to getString(R.string.decode_software)
+                )
+                val items = modes.map { (mode, label) ->
+                    val isSelected = decodingMode.equals(mode, ignoreCase = true)
+                    QuickMenuItem(
+                        title = label,
+                        value = if (isSelected) "✓" else "",
+                        selected = isSelected,
+                        onClick = {
+                            if (!decodingMode.equals(mode, ignoreCase = true)) {
+                                decodingMode = mode
+                                TvPlayerSessionStore.decodingMode = mode
+                                hideQuickMenu()
+                                rebuildPlayerAndReplay()
+                            } else {
+                                hideQuickMenu()
+                            }
+                        }
+                    )
+                }
+                val selectedIdx = modes.indexOfFirst { it.first.equals(decodingMode, ignoreCase = true) }.coerceAtLeast(0)
+                bindQuickMenuItems(items, focusIndex = selectedIdx)
+            }
+        }
+    }
+
+    private fun bindQuickMenuItems(items: List<QuickMenuItem>, focusIndex: Int) {
+        quickMenuItems = items
+        quickMenuList.adapter = object : RecyclerView.Adapter<QuickMenuViewHolder>() {
+            override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): QuickMenuViewHolder {
+                val itemView = LayoutInflater.from(parent.context).inflate(R.layout.item_quick_menu, parent, false)
+                return QuickMenuViewHolder(itemView)
+            }
+
+            override fun onBindViewHolder(holder: QuickMenuViewHolder, position: Int) {
+                val item = quickMenuItems[position]
+                holder.titleText.text = item.title
+                holder.titleText.setTextColor(if (item.selected) 0xFFE91E63.toInt() else 0xFFFFFFFF.toInt())
+
+                if (item.subtitle.isNotEmpty()) {
+                    holder.subtitleText.text = item.subtitle
+                    holder.subtitleText.visibility = View.VISIBLE
+                } else {
+                    holder.subtitleText.visibility = View.GONE
+                }
+
+                if (item.value.isNotEmpty()) {
+                    holder.valueText.text = item.value
+                    holder.valueText.visibility = View.VISIBLE
+                } else {
+                    holder.valueText.visibility = View.GONE
+                }
+
+                holder.itemView.setOnClickListener {
+                    item.onClick()
+                }
+
+                holder.itemView.setOnKeyListener { _, keyCode, event ->
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        when (keyCode) {
+                            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                handleBackKey()
+                                true
+                            }
+                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                if (quickMenuPage == QuickMenuPage.ROOT) {
+                                    item.onClick()
+                                }
+                                true
+                            }
+                            KeyEvent.KEYCODE_MENU -> {
+                                hideQuickMenu()
+                                true
+                            }
+                            else -> false
+                        }
+                    } else {
+                        false
+                    }
+                }
+
+                holder.itemView.setOnFocusChangeListener { v, hasFocus ->
+                    v.isSelected = hasFocus
+                }
+            }
+
+            override fun getItemCount() = quickMenuItems.size
+        }
+
+        val safePos = focusIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+        quickMenuList.post {
+            quickMenuList.scrollToPosition(safePos)
+            quickMenuList.post {
+                quickMenuList.findViewHolderForAdapterPosition(safePos)?.itemView?.requestFocus()
+            }
+        }
+    }
+
+    private data class TrackEntry(
+        val mediaTrackGroup: TrackGroup,
+        val trackIndex: Int,
+        val format: Format,
+        val isSelected: Boolean
+    )
+
+    private fun collectTracks(trackType: Int): List<TrackEntry> {
+        val exoPlayer = player ?: return emptyList()
+        val result = mutableListOf<TrackEntry>()
+        for (group in exoPlayer.currentTracks.groups) {
+            if (group.type != trackType) continue
+            for (i in 0 until group.length) {
+                if (group.isTrackSupported(i)) {
+                    result.add(
+                        TrackEntry(
+                            mediaTrackGroup = group.mediaTrackGroup,
+                            trackIndex = i,
+                            format = group.getTrackFormat(i),
+                            isSelected = group.isTrackSelected(i)
+                        )
+                    )
+                }
+            }
+        }
+        return result
+    }
+
+    private fun selectTrackOverride(trackType: Int, mediaTrackGroup: TrackGroup, trackIndex: Int) {
+        val exoPlayer = player ?: return
+        val params = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .clearOverridesOfType(trackType)
+            .setTrackTypeDisabled(trackType, false)
+            .addOverride(TrackSelectionOverride(mediaTrackGroup, trackIndex))
+            .build()
+        exoPlayer.trackSelectionParameters = params
+    }
+
+    private fun clearTrackOverride(trackType: Int) {
+        val exoPlayer = player ?: return
+        val params = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .clearOverridesOfType(trackType)
+            .setTrackTypeDisabled(trackType, false)
+            .build()
+        exoPlayer.trackSelectionParameters = params
+    }
+
+    private fun disableTrackType(trackType: Int) {
+        val exoPlayer = player ?: return
+        val params = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .clearOverridesOfType(trackType)
+            .setTrackTypeDisabled(trackType, true)
+            .build()
+        exoPlayer.trackSelectionParameters = params
+    }
+
+    private fun getAspectRatioLabel(mode: Int): String {
+        return when (mode) {
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> getString(R.string.aspect_zoom)
+            AspectRatioFrameLayout.RESIZE_MODE_FILL -> getString(R.string.aspect_fill)
+            else -> getString(R.string.aspect_fit)
+        }
+    }
+
+    private fun getDecodingModeLabel(mode: String): String {
+        return when (mode.lowercase()) {
+            "hardware" -> getString(R.string.decode_hardware)
+            "software" -> getString(R.string.decode_software)
+            else -> getString(R.string.decode_auto)
+        }
+    }
+
+    private fun getCurrentAudioTrackSummary(): String {
+        val tracks = collectTracks(C.TRACK_TYPE_AUDIO)
+        val selectedIndex = tracks.indexOfFirst { it.isSelected }
+        return if (selectedIndex >= 0) {
+            formatAudioTrackLabel(tracks[selectedIndex].format, selectedIndex + 1)
+        } else {
+            getString(R.string.track_default)
+        }
+    }
+
+    private fun getCurrentSubtitleSummary(): String {
+        val isDisabled = player?.trackSelectionParameters?.disabledTrackTypes?.contains(C.TRACK_TYPE_TEXT) == true
+        if (isDisabled) return getString(R.string.track_off)
+        val tracks = collectTracks(C.TRACK_TYPE_TEXT)
+        val selectedIndex = tracks.indexOfFirst { it.isSelected }
+        return if (selectedIndex >= 0) {
+            formatTextTrackLabel(tracks[selectedIndex].format, selectedIndex + 1)
+        } else {
+            getString(R.string.track_off)
+        }
+    }
+
+    private fun formatAudioTrackLabel(format: Format, ordinal: Int): String {
+        val parts = mutableListOf<String>()
+        val label = format.label?.trim().orEmpty()
+        val lang = format.language?.trim().orEmpty()
+        if (label.isNotEmpty()) {
+            parts.add(label)
+        } else if (lang.isNotEmpty() && !lang.equals("und", ignoreCase = true)) {
+            val displayLang = try {
+                Locale(lang).displayLanguage.ifEmpty { lang.uppercase(Locale.US) }
+            } catch (_: Exception) {
+                lang.uppercase(Locale.US)
+            }
+            parts.add(displayLang)
+        } else {
+            parts.add("${getString(R.string.track_default)} $ordinal")
+        }
+        if (format.channelCount > 0) {
+            parts.add("${format.channelCount}ch")
+        }
+        return parts.joinToString(" · ")
+    }
+
+    private fun formatTextTrackLabel(format: Format, ordinal: Int): String {
+        val label = format.label?.trim().orEmpty()
+        if (label.isNotEmpty()) return label
+        val lang = format.language?.trim().orEmpty()
+        if (lang.isNotEmpty() && !lang.equals("und", ignoreCase = true)) {
+            return try {
+                Locale(lang).displayLanguage.ifEmpty { lang.uppercase(Locale.US) }
+            } catch (_: Exception) {
+                lang.uppercase(Locale.US)
+            }
+        }
+        return "${getString(R.string.quick_menu_subtitles)} $ordinal"
+    }
+
+    private fun formatCodecHint(format: Format): String {
+        val mime = format.sampleMimeType?.lowercase().orEmpty()
+        val codec = when {
+            mime.contains("mp4a") -> "AAC"
+            mime.contains("eac3") -> "EAC3"
+            mime.contains("ac3") -> "AC3"
+            mime.contains("dts") -> "DTS"
+            mime.contains("opus") -> "Opus"
+            mime.contains("flac") -> "FLAC"
+            mime.contains("mpeg-l2") -> "MP2"
+            mime.contains("mpeg") -> "MP3"
+            else -> format.codecs?.take(12).orEmpty()
+        }
+        val sampleRate = if (format.sampleRate > 0) "${format.sampleRate / 1000}kHz" else ""
+        return listOf(codec, sampleRate).filter { it.isNotEmpty() }.joinToString(" · ")
+    }
+
+    private fun extractHostLabel(rawUrl: String): String {
+        return try {
+            val clean = TvPlayerCore.parseStreamUrl(rawUrl, userAgent).url
+            val uri = URI(clean)
+            val host = uri.host ?: return ""
+            if (uri.port > 0) "$host:${uri.port}" else host
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun switchToSpecificSource(targetIndex: Int) {
+        val sources = getCurrentSources()
+        if (targetIndex !in sources.indices) return
+
+        currentVerificationId++
+        val myVerificationId = currentVerificationId
+        cancelPendingRecovery()
+        isManualSwitching = false
+        isAutoDetecting = false
+        isAutoSwitching = false
+        retryCount = 0
+        triedSourcesInCycle.clear()
+
+        currentSourceIndex = targetIndex
+        currentUrl = sources[targetIndex]
+        currentResolvedUrl = ""
+        currentMimeType = null
+        hlsFallbackAttempted = false
+
+        updateSourceIndicator()
+        playUrl(currentUrl, expectedVerificationId = myVerificationId)
+    }
+
+    private fun rebuildPlayerAndReplay() {
+        currentVerificationId++
+        val myVerificationId = currentVerificationId
+        cancelPendingRecovery()
+        isAutoDetecting = false
+        isManualSwitching = false
+        retryCount = 0
+
+        try {
+            volumeBoostController.release()
+            playerView.player = null
+            player?.stop()
+            player?.release()
+            player = null
+        } catch (e: Exception) {
+            Log.e(TAG, "Error rebuilding player", e)
+        }
+
+        initializePlayer()
+        playerView.resizeMode = aspectResizeMode
+        if (currentUrl.isNotEmpty()) {
+            playUrl(currentUrl, expectedVerificationId = myVerificationId)
+        }
+    }
+
+    // ==================== Number-Key Channel Jump ====================
+
+    private fun extractDigitFromKeyCode(keyCode: Int): Int? {
+        return when (keyCode) {
+            in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> keyCode - KeyEvent.KEYCODE_0
+            in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> keyCode - KeyEvent.KEYCODE_NUMPAD_0
+            else -> null
+        }
+    }
+
+    private fun handleNumberKeyInput(digit: Int) {
+        if (isDlnaMode || channelUrls.isEmpty()) return
+        if (categoryPanelVisible) hideCategoryPanel()
+        if (quickMenuVisible) hideQuickMenu()
+
+        if (numberInputBuffer.length >= MAX_NUMBER_INPUT_DIGITS) {
+            numberInputBuffer.clear()
+        }
+        numberInputBuffer.append(digit)
+
+        val channelNum = numberInputBuffer.toString().toIntOrNull() ?: return
+        val targetIndex = channelNum - 1
+
+        channelNumberText.text = numberInputBuffer.toString()
+        channelNumberName.text = if (targetIndex in channelNames.indices) {
+            channelNames[targetIndex]
+        } else {
+            getString(R.string.channel_not_found, channelNum)
+        }
+        channelNumberOverlay.visibility = View.VISIBLE
+
+        numberInputCommitRunnable?.let { handler.removeCallbacks(it) }
+        numberInputCommitRunnable = Runnable { commitNumberKeyInput() }
+        handler.postDelayed(numberInputCommitRunnable!!, NUMBER_INPUT_TIMEOUT_MS)
+    }
+
+    private fun commitNumberKeyInput() {
+        numberInputCommitRunnable?.let { handler.removeCallbacks(it) }
+        numberInputCommitRunnable = null
+        val text = numberInputBuffer.toString()
+        numberInputBuffer.clear()
+        channelNumberOverlay.visibility = View.GONE
+
+        val channelNum = text.toIntOrNull() ?: return
+        val targetIndex = channelNum - 1
+        if (targetIndex in channelUrls.indices) {
+            switchChannel(targetIndex, immediate = true)
+        } else if (isAdded) {
+            Toast.makeText(
+                requireContext(),
+                getString(R.string.channel_not_found, channelNum),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    private fun cancelNumberKeyInput() {
+        numberInputCommitRunnable?.let { handler.removeCallbacks(it) }
+        numberInputCommitRunnable = null
+        numberInputBuffer.clear()
+        if (::channelNumberOverlay.isInitialized) {
+            channelNumberOverlay.visibility = View.GONE
+        }
+    }
+
     fun handleBackKey(): Boolean {
+        if (numberInputBuffer.isNotEmpty()) {
+            cancelNumberKeyInput()
+            return true
+        }
+
+        if (quickMenuVisible) {
+            if (quickMenuPage != QuickMenuPage.ROOT) {
+                renderQuickMenuPage(QuickMenuPage.ROOT)
+                return true
+            }
+            hideQuickMenu()
+            return true
+        }
+
         if (categoryPanelVisible) {
             if (showingChannelList) {
                 channelListContainer.visibility = View.GONE
@@ -722,6 +1423,12 @@ class NativePlayerFragment : Fragment() {
     }
 
     private fun handleKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val digit = extractDigitFromKeyCode(keyCode)
+        if (digit != null) {
+            handleNumberKeyInput(digit)
+            return true
+        }
+
         when (keyCode) {
             KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
                 if (isSeekingWithLeftRight) {
@@ -731,7 +1438,22 @@ class NativePlayerFragment : Fragment() {
                 }
                 return handleBackKey()
             }
+            KeyEvent.KEYCODE_MENU -> {
+                toggleQuickMenu()
+                return true
+            }
+            KeyEvent.KEYCODE_INFO, KeyEvent.KEYCODE_GUIDE -> {
+                if (!categoryPanelVisible && !quickMenuVisible) {
+                    if (controlsVisible) hideControls() else showControls()
+                }
+                return true
+            }
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                if (numberInputBuffer.isNotEmpty()) {
+                    commitNumberKeyInput()
+                    return true
+                }
+                if (quickMenuVisible) return false
                 if (!categoryPanelVisible) {
                     if (centerLongPressHandled) return true
                     if (event.repeatCount == 0) {
@@ -751,6 +1473,10 @@ class NativePlayerFragment : Fragment() {
                 return true
             }
             KeyEvent.KEYCODE_DPAD_LEFT -> {
+                if (quickMenuVisible) {
+                    handleBackKey()
+                    return true
+                }
                 if (isDlnaMode) {
                     showControls()
                     player?.seekBack()
@@ -793,6 +1519,7 @@ class NativePlayerFragment : Fragment() {
                 return true
             }
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                if (quickMenuVisible) return false
                 if (isDlnaMode) {
                     showControls()
                     player?.seekForward()
@@ -841,6 +1568,7 @@ class NativePlayerFragment : Fragment() {
                 return true
             }
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {
+                if (quickMenuVisible) return false
                 if (!categoryPanelVisible) {
                     if (isDlnaMode) {
                         showControls()
@@ -863,6 +1591,7 @@ class NativePlayerFragment : Fragment() {
                 return false
             }
             KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                if (quickMenuVisible) return false
                 if (!categoryPanelVisible) {
                     if (isDlnaMode) {
                         showControls()
@@ -891,13 +1620,14 @@ class NativePlayerFragment : Fragment() {
             }
         }
 
-        if (!categoryPanelVisible) {
+        if (!categoryPanelVisible && !quickMenuVisible) {
             showControls()
         }
         return false
     }
 
     private fun handleKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (quickMenuVisible) return false
         when (keyCode) {
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                 val wasLongPressHandled = centerLongPressHandled
@@ -931,24 +1661,32 @@ class NativePlayerFragment : Fragment() {
                 }
                 val pressDuration = System.currentTimeMillis() - leftKeyDownTime
                 if (leftKeyDownTime > 0 && pressDuration < LONG_PRESS_THRESHOLD) {
-                    val currentTime = System.currentTimeMillis()
-                    if (lastLeftKeyUpTime > 0 && currentTime - lastLeftKeyUpTime < LEFT_DOUBLE_CLICK_INTERVAL) {
+                    if (progressContainer.visibility != View.VISIBLE) {
+                        // On live TV without progress bar, single-press Left opens category list immediately
                         leftKeyShortPressRunnable?.let { handler.removeCallbacks(it) }
                         leftKeyShortPressRunnable = null
-                        showCategoryPanel()
                         lastLeftKeyUpTime = 0L
+                        showCategoryPanel()
                     } else {
-                        lastLeftKeyUpTime = currentTime
-                        leftKeyShortPressRunnable?.let { handler.removeCallbacks(it) }
-                        leftKeyShortPressRunnable = Runnable {
-                            if (progressContainer.visibility == View.VISIBLE) {
-                                player?.let { p ->
-                                    p.seekTo((p.currentPosition - seekStepSeconds * 1000L).coerceAtLeast(0))
+                        val currentTime = System.currentTimeMillis()
+                        if (lastLeftKeyUpTime > 0 && currentTime - lastLeftKeyUpTime < LEFT_DOUBLE_CLICK_INTERVAL) {
+                            leftKeyShortPressRunnable?.let { handler.removeCallbacks(it) }
+                            leftKeyShortPressRunnable = null
+                            showCategoryPanel()
+                            lastLeftKeyUpTime = 0L
+                        } else {
+                            lastLeftKeyUpTime = currentTime
+                            leftKeyShortPressRunnable?.let { handler.removeCallbacks(it) }
+                            leftKeyShortPressRunnable = Runnable {
+                                if (progressContainer.visibility == View.VISIBLE) {
+                                    player?.let { p ->
+                                        p.seekTo((p.currentPosition - seekStepSeconds * 1000L).coerceAtLeast(0))
+                                    }
+                                    showControls()
                                 }
-                                showControls()
                             }
+                            handler.postDelayed(leftKeyShortPressRunnable!!, LEFT_DOUBLE_CLICK_INTERVAL)
                         }
-                        handler.postDelayed(leftKeyShortPressRunnable!!, LEFT_DOUBLE_CLICK_INTERVAL)
                     }
                 }
                 leftKeyDownTime = 0L
@@ -972,6 +1710,9 @@ class NativePlayerFragment : Fragment() {
                             }
                         }
                         showControls()
+                    } else {
+                        // On live TV without progress bar, single-press Right opens Quick Settings menu
+                        showQuickMenu()
                     }
                 }
                 rightKeyDownTime = 0L
@@ -1752,28 +2493,51 @@ class NativePlayerFragment : Fragment() {
         }
     }
 
-    private fun switchChannel(newIndex: Int) {
+    private fun switchChannel(newIndex: Int, immediate: Boolean = false) {
         if (channelUrls.isEmpty() || newIndex !in channelUrls.indices) return
+
+        currentVerificationId++
+        cancelPendingRecovery()
+        channelSwitchDebounceRunnable?.let { handler.removeCallbacks(it) }
+        channelSwitchDebounceRunnable = null
 
         currentIndex = newIndex
         currentUrl = channelUrls[newIndex]
         currentName = channelNames.getOrElse(newIndex) { "Channel ${newIndex + 1}" }
+        currentSourceIndex = 0
+        isFavorite = TvPlayerSessionStore.favoriteIndexes.contains(newIndex)
+        updateFavoriteIcon()
 
-        // Stop old stream immediately for crisp zapping feedback
+        // Stop old stream and update OSD immediately for zero-lag zapping feedback
         player?.stop()
         player?.clearMediaItems()
-
-        // Record watch history on TV channel switch
-        if (!isDlnaMode) {
-            (activity as? MainActivity)?.addWatchHistory(newIndex)
-        }
-
+        channelNameText.text = currentName
+        updateSourceIndicator()
         updateProgressBarVisibility()
+        showLoading()
+        updateStatus("Loading")
         showControls()
+
+        if (immediate) {
+            commitChannelSwitch(newIndex)
+        } else {
+            // Debounce rapid UP/DOWN channel zapping so intermediate channels don't fire HTTP probes
+            channelSwitchDebounceRunnable = Runnable {
+                if (isAdded && view != null && currentIndex == newIndex) {
+                    commitChannelSwitch(newIndex)
+                }
+            }
+            handler.postDelayed(channelSwitchDebounceRunnable!!, CHANNEL_SWITCH_DEBOUNCE_MS)
+        }
+    }
+
+    private fun commitChannelSwitch(targetIndex: Int) {
+        if (targetIndex != currentIndex) return
+        if (!isDlnaMode) {
+            (activity as? MainActivity)?.addWatchHistory(targetIndex)
+        }
         refreshEpgInfo(force = true)
         checkInitialFavoriteStatus()
-
-        // Play immediately using remembered healthy source (no fake blocking pre-probe)
         startChannelPlayback(requestedSourceIndex = 0)
     }
 
@@ -1984,7 +2748,7 @@ class NativePlayerFragment : Fragment() {
     private fun scheduleHideControls() {
         hideControlsRunnable?.let { handler.removeCallbacks(it) }
         hideControlsRunnable = Runnable {
-            if (!categoryPanelVisible) {
+            if (!categoryPanelVisible && !quickMenuVisible) {
                 hideControls()
             }
         }
@@ -2070,6 +2834,7 @@ class NativePlayerFragment : Fragment() {
                 if (!isAdded || view == null || currentIndex != targetIndex) return@runOnUiThread
                 if (newFavoriteStatus != null) {
                     isFavorite = newFavoriteStatus
+                    TvPlayerSessionStore.setFavorite(targetIndex, newFavoriteStatus)
                     updateFavoriteIcon()
                     val message = if (newFavoriteStatus) {
                         getString(R.string.added_to_favorites)
@@ -2097,6 +2862,7 @@ class NativePlayerFragment : Fragment() {
             mainActivity.runOnUiThread {
                 if (!isAdded || view == null || currentIndex != targetIndex) return@runOnUiThread
                 isFavorite = favoriteStatus
+                TvPlayerSessionStore.setFavorite(targetIndex, favoriteStatus)
                 updateFavoriteIcon()
             }
         }
@@ -2105,6 +2871,9 @@ class NativePlayerFragment : Fragment() {
     private fun closePlayer() {
         currentVerificationId++
         isAutoDetecting = false
+        cancelNumberKeyInput()
+        channelSwitchDebounceRunnable?.let { handler.removeCallbacks(it) }
+        channelSwitchDebounceRunnable = null
         cancelPendingRecovery()
         try {
             volumeBoostController.release()
@@ -2200,6 +2969,8 @@ class NativePlayerFragment : Fragment() {
         bufferingTimeoutRunnable = null
         stabilityRunnable = null
         leftKeyShortPressRunnable = null
+        numberInputCommitRunnable = null
+        channelSwitchDebounceRunnable = null
         fpsUpdateRunnable = null
         clockUpdateRunnable = null
         progressUpdateRunnable = null
@@ -2212,8 +2983,15 @@ class NativePlayerFragment : Fragment() {
         activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
-    data class CategoryItem(val name: String, val count: Int)
+    data class CategoryItem(val name: String, val count: Int, val isFavorites: Boolean = false)
     data class ChannelItem(val index: Int, val name: String, val isPlaying: Boolean)
+    data class QuickMenuItem(
+        val title: String,
+        val subtitle: String = "",
+        val value: String = "",
+        val selected: Boolean = false,
+        val onClick: () -> Unit
+    )
 
     class CategoryViewHolder(view: View) : RecyclerView.ViewHolder(view) {
         val nameText: TextView = view.findViewById(R.id.category_name)
@@ -2223,5 +3001,11 @@ class NativePlayerFragment : Fragment() {
     class ChannelViewHolder(view: View) : RecyclerView.ViewHolder(view) {
         val nameText: TextView = view.findViewById(R.id.channel_name)
         val playingIcon: ImageView = view.findViewById(R.id.playing_icon)
+    }
+
+    class QuickMenuViewHolder(view: View) : RecyclerView.ViewHolder(view) {
+        val titleText: TextView = view.findViewById(R.id.menu_item_title)
+        val subtitleText: TextView = view.findViewById(R.id.menu_item_subtitle)
+        val valueText: TextView = view.findViewById(R.id.menu_item_value)
     }
 }

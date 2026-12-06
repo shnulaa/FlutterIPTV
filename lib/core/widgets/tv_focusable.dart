@@ -43,46 +43,45 @@ class TVFocusable extends StatefulWidget {
   State<TVFocusable> createState() => _TVFocusableState();
 }
 
-class _TVFocusableState extends State<TVFocusable> with SingleTickerProviderStateMixin {
+class _TVFocusableState extends State<TVFocusable> {
   late FocusNode _focusNode;
-  late AnimationController _animationController;
-  late Animation<double> _scaleAnimation;
+  bool _ownsFocusNode = false;
   bool _isFocused = false;
 
   @override
   void initState() {
     super.initState();
+    _ownsFocusNode = widget.focusNode == null;
     _focusNode = widget.focusNode ?? FocusNode();
-    _animationController = AnimationController(
-      duration: const Duration(milliseconds: 150),
-      vsync: this,
-    );
-    _scaleAnimation = Tween<double>(
-      begin: 1.0,
-      end: widget.focusScale,
-    ).animate(CurvedAnimation(
-      parent: _animationController,
-      curve: Curves.easeOutCubic,
-    ));
+  }
+
+  @override
+  void didUpdateWidget(covariant TVFocusable oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusNode != widget.focusNode) {
+      if (_ownsFocusNode) {
+        _focusNode.dispose();
+      }
+      _ownsFocusNode = widget.focusNode == null;
+      _focusNode = widget.focusNode ?? FocusNode();
+    }
   }
 
   @override
   void dispose() {
-    if (widget.focusNode == null) {
+    if (_ownsFocusNode) {
       _focusNode.dispose();
     }
-    _animationController.dispose();
     super.dispose();
   }
 
   void _handleFocusChange(bool hasFocus) {
+    if (!mounted || _isFocused == hasFocus) return;
     setState(() => _isFocused = hasFocus);
 
     if (hasFocus) {
-      _animationController.forward();
       widget.onFocus?.call();
     } else {
-      _animationController.reverse();
       widget.onBlur?.call();
     }
   }
@@ -126,6 +125,10 @@ class _TVFocusableState extends State<TVFocusable> with SingleTickerProviderStat
 
   @override
   Widget build(BuildContext context) {
+    final focusedChild = widget.builder != null
+        ? widget.builder!(context, _isFocused, widget.child)
+        : widget.child;
+
     return Focus(
       focusNode: _focusNode,
       autofocus: widget.autofocus,
@@ -141,44 +144,41 @@ class _TVFocusableState extends State<TVFocusable> with SingleTickerProviderStat
               _focusNode.requestFocus();
             }
           },
-          child: AnimatedBuilder(
-            animation: _scaleAnimation,
-            builder: (context, child) {
-              final focusedChild = widget.builder != null ? widget.builder!(context, _isFocused, widget.child) : widget.child;
-
-              return Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  // 内容（带缩放）
-                  Transform.scale(
-                    scale: _scaleAnimation.value,
-                    child: focusedChild,
-                  ),
-                  // 焦点边框（不缩放，贴合原始尺寸）
-                  if (widget.showFocusBorder && _isFocused)
-                    Positioned.fill(
-                      child: IgnorePointer(
-                        child: Container(
-                          decoration: BoxDecoration(
-                            borderRadius: widget.borderRadius ?? BorderRadius.circular(AppTheme.radiusMedium),
-                            border: Border.all(
-                              color: AppTheme.getPrimaryColor(context),
-                              width: 3,
-                            ),
-                            boxShadow: [
-                              BoxShadow(
-                                color: AppTheme.getPrimaryColor(context).withAlpha(102),
-                                blurRadius: 16,
-                                spreadRadius: 2,
-                              ),
-                            ],
+          child: RepaintBoundary(
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                // 仅在焦点状态变化时触发隐式缩放动画，避免每帧重建卡片子树
+                AnimatedScale(
+                  scale: _isFocused ? widget.focusScale : 1.0,
+                  duration: const Duration(milliseconds: 120),
+                  curve: Curves.easeOutCubic,
+                  child: focusedChild,
+                ),
+                // 焦点边框（不缩放，贴合原始尺寸）
+                if (widget.showFocusBorder && _isFocused)
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: Container(
+                        decoration: BoxDecoration(
+                          borderRadius: widget.borderRadius ?? BorderRadius.circular(AppTheme.radiusMedium),
+                          border: Border.all(
+                            color: AppTheme.getPrimaryColor(context),
+                            width: 3,
                           ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: AppTheme.getPrimaryColor(context).withAlpha(102),
+                              blurRadius: 16,
+                              spreadRadius: 2,
+                            ),
+                          ],
                         ),
                       ),
                     ),
-                ],
-              );
-            },
+                  ),
+              ],
+            ),
           ),
         ),
       ),

@@ -24,6 +24,9 @@ class ServiceLocator {
   static late RedirectCacheService _redirectCache;
   static late WatchHistoryService _watchHistory;
   static SettingsProvider? _settings; // Nullable because it's initialized later
+  static bool _prefsInitialized = false;
+  static bool _dbInitialized = false;
+  static bool _servicesInitialized = false;
 
   static SharedPreferences get prefs => _prefs;
   static DatabaseHelper get database => _database;
@@ -46,6 +49,7 @@ class ServiceLocator {
   }
 
   static Future<void> initPrefs() async {
+    if (_prefsInitialized) return;
     // Initialize SharedPreferences - Fast and critical for theme
     _prefs = await SharedPreferences.getInstance();
     
@@ -55,9 +59,11 @@ class ServiceLocator {
 
     // Detect platform (after log service is initialized)
     await PlatformDetector.init();
+    _prefsInitialized = true;
   }
 
   static Future<void> initDatabase() async {
+    if (_dbInitialized) return;
     // Initialize app directory
     _appDir = await getApplicationDocumentsDirectory();
 
@@ -74,18 +80,22 @@ class ServiceLocator {
 
     // Initialize watch history service (after database)
     _watchHistory = WatchHistoryService();
+    _dbInitialized = true;
   }
 
   static Future<void> init() async {
     await initPrefs();
     await initDatabase();
 
-    // Initialize update service
-    _updateService = UpdateService();
-    _updateManager = UpdateManager();
-    
-    // Initialize redirect cache service
-    _redirectCache = RedirectCacheService();
+    if (!_servicesInitialized) {
+      // Initialize update service
+      _updateService = UpdateService();
+      _updateManager = UpdateManager();
+
+      // Initialize redirect cache service
+      _redirectCache = RedirectCacheService();
+      _servicesInitialized = true;
+    }
   }
 
   /// Register settings provider (called from main.dart after SettingsProvider is created)

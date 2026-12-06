@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:async';
 import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
 import 'package:xml/xml.dart';
 import 'package:flutter/foundation.dart';
 import './service_locator.dart';
@@ -213,55 +214,230 @@ class EpgService {
     return normalized;
   }
 
-  /// 从 URL 加载 EPG 数据
-  Future<bool> loadFromUrl(String url) async {
+  static const String _cacheFileName = 'epg_cache_v1.json.gz';
+  static const Duration _cacheFreshTtl = Duration(hours: 6);
+  static const Duration _cacheStaleFallbackTtl = Duration(hours: 24);
+
+  Future<File?> _getCacheFile() async {
+    try {
+      final tempDir = await getTemporaryDirectory();
+      return File('${tempDir.path}/$_cacheFileName');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _applyParsedResult(Map<String, dynamic> result, DateTime updatedAt) {
+    _programs.clear();
+    _channelNames.clear();
+    _nameIndex.clear();
+    _lookupCache.clear();
+
+    _programs.addAll(result['programs'] as Map<String, List<EpgProgram>>);
+    _channelNames.addAll(result['channelNames'] as Map<String, String>);
+    _nameIndex.addAll(result['nameIndex'] as Map<String, String>);
+    _lastUpdate = updatedAt;
+
+    ServiceLocator.log.d(
+        'EPG: Loaded ${_programs.length} channels, ${_programs.values.fold(0, (sum, list) => sum + list.length)} programs');
+  }
+
+  Future<bool> _tryLoadDiskCache(String url, {required Duration maxAge}) async {
+    try {
+      final cacheFile = await _getCacheFile();
+      if (cacheFile == null || !await cacheFile.exists()) return false;
+
+      final bytes = await cacheFile.readAsBytes();
+      if (bytes.isEmpty) return false;
+
+      final decoded = await compute(_decodeCacheInBackground, {
+        'bytes': bytes,
+        'expectedUrl': url,
+        'maxAgeMs': maxAge.inMilliseconds,
+      });
+      if (decoded == null) return false;
+
+      final updatedAtMs = decoded['updatedAtMs'] as int;
+      _applyParsedResult(
+        decoded,
+        DateTime.fromMillisecondsSinceEpoch(updatedAtMs),
+      );
+      ServiceLocator.log.i('EPG: Loaded from local disk cache');
+      return true;
+    } catch (e) {
+      ServiceLocator.log.d('EPG: Disk cache read skipped: $e');
+      return false;
+    }
+  }
+
+  Future<void> _saveDiskCache(String url, Map<String, dynamic> parsedResult) async {
+    try {
+      final cacheFile = await _getCacheFile();
+      if (cacheFile == null) return;
+
+      final programs = parsedResult['programs'] as Map<String, List<EpgProgram>>;
+      final channelNames = parsedResult['channelNames'] as Map<String, String>;
+      final rawPrograms = <String, List<List<dynamic>>>{};
+      for (final entry in programs.entries) {
+        rawPrograms[entry.key] = entry.value
+            .map((p) => <dynamic>[
+                  p.title,
+                  p.start.millisecondsSinceEpoch,
+                  p.end.millisecondsSinceEpoch,
+                  p.description,
+                  p.category,
+                ])
+            .toList();
+      }
+
+      final gzipBytes = await compute(_encodeCacheInBackground, {
+        'url': url,
+        'updatedAtMs': DateTime.now().millisecondsSinceEpoch,
+        'channelNames': channelNames,
+        'rawPrograms': rawPrograms,
+      });
+      if (gzipBytes != null && gzipBytes.isNotEmpty) {
+        await cacheFile.writeAsBytes(gzipBytes, flush: true);
+        ServiceLocator.log.d('EPG: Saved local disk cache (${gzipBytes.length} bytes)');
+      }
+    } catch (e) {
+      ServiceLocator.log.d('EPG: Failed to save disk cache: $e');
+    }
+  }
+
+  /// 从 URL 加载 EPG 数据（优先读取 6 小时内的本地磁盘缓存，减少电视端开机网络与 CPU 开销）
+  Future<bool> loadFromUrl(String url, {bool forceRefresh = false}) async {
     if (_isLoading) return false;
     _isLoading = true;
 
     try {
-      ServiceLocator.log.d('EPG: Loading from $url');
+      if (!forceRefresh) {
+        final cacheHit = await _tryLoadDiskCache(url, maxAge: _cacheFreshTtl);
+        if (cacheHit) {
+          return true;
+        }
+      }
 
-      final response = await http.get(Uri.parse(url)).timeout(
-            const Duration(seconds: 30),
-          );
+      ServiceLocator.log.d('EPG: Loading from $url');
+      final userAgent = ServiceLocator.settings?.userAgent ?? 'Wget/1.21.3';
+
+      final response = await http.get(
+        Uri.parse(url),
+        headers: {
+          'User-Agent': userAgent,
+          'Accept-Encoding': 'gzip',
+        },
+      ).timeout(const Duration(seconds: 30));
 
       if (response.statusCode != 200) {
         ServiceLocator.log.d('EPG: HTTP error ${response.statusCode}');
+        if (!forceRefresh) {
+          return await _tryLoadDiskCache(url, maxAge: _cacheStaleFallbackTtl);
+        }
         return false;
       }
 
-      // 在后台 isolate 中解析 XML，避免阻塞 UI
+      // 在后台 isolate 中解析 XML 并按时间窗口裁剪（仅保留 -2h ~ +36h 节目，大幅降低内存占用）
       final computeData = {
         'bytes': response.bodyBytes,
-        'isGzip': url.endsWith('.gz'),
+        'isGzip': url.toLowerCase().endsWith('.gz'),
       };
 
       final result = await compute(_parseXmlTvInBackground, computeData);
 
       if (result != null) {
-        // Use scheduleMicrotask to ensure we're on the main thread
-        scheduleMicrotask(() {
-          _programs.clear();
-          _channelNames.clear();
-          _nameIndex.clear();
-          _lookupCache.clear();
-
-          _programs.addAll(result['programs'] as Map<String, List<EpgProgram>>);
-          _channelNames.addAll(result['channelNames'] as Map<String, String>);
-          _nameIndex.addAll(result['nameIndex'] as Map<String, String>);
-
-          _lastUpdate = DateTime.now();
-          ServiceLocator.log.d(
-              'EPG: Loaded ${_programs.length} channels, ${_programs.values.fold(0, (sum, list) => sum + list.length)} programs');
-        });
+        _applyParsedResult(result, DateTime.now());
+        unawaited(_saveDiskCache(url, result));
         return true;
+      }
+      if (!forceRefresh) {
+        return await _tryLoadDiskCache(url, maxAge: _cacheStaleFallbackTtl);
       }
       return false;
     } catch (e) {
       ServiceLocator.log.d('EPG: Error loading: $e');
+      if (!forceRefresh) {
+        return await _tryLoadDiskCache(url, maxAge: _cacheStaleFallbackTtl);
+      }
       return false;
     } finally {
       _isLoading = false;
+    }
+  }
+
+  static List<int>? _encodeCacheInBackground(Map<String, dynamic> data) {
+    try {
+      final jsonStr = jsonEncode(data);
+      return GZipCodec().encode(utf8.encode(jsonStr));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Map<String, dynamic>? _decodeCacheInBackground(
+      Map<String, dynamic> input) {
+    try {
+      final bytes = input['bytes'] as List<int>;
+      final expectedUrl = input['expectedUrl'] as String;
+      final maxAgeMs = input['maxAgeMs'] as int;
+
+      final decompressed = GZipCodec().decode(bytes);
+      final map = jsonDecode(utf8.decode(decompressed)) as Map<String, dynamic>;
+
+      if (map['url'] != expectedUrl) return null;
+      final updatedAtMs = map['updatedAtMs'] as int?;
+      if (updatedAtMs == null) return null;
+
+      final now = DateTime.now();
+      if (now.millisecondsSinceEpoch - updatedAtMs > maxAgeMs) {
+        return null;
+      }
+
+      final windowStart = now.subtract(const Duration(hours: 2));
+      final channelNames = <String, String>{};
+      final nameIndex = <String, String>{};
+      final rawNames = map['channelNames'] as Map<String, dynamic>? ?? {};
+      for (final entry in rawNames.entries) {
+        final name = entry.value?.toString() ?? '';
+        if (name.isEmpty) continue;
+        channelNames[entry.key] = name;
+        nameIndex[_normalizeNameStatic(name)] = entry.key;
+        nameIndex[_normalizeNameStatic(entry.key)] = entry.key;
+      }
+
+      final programs = <String, List<EpgProgram>>{};
+      final rawPrograms = map['rawPrograms'] as Map<String, dynamic>? ?? {};
+      for (final entry in rawPrograms.entries) {
+        final rawList = entry.value as List<dynamic>? ?? const [];
+        final list = <EpgProgram>[];
+        for (final item in rawList) {
+          if (item is! List || item.length < 3) continue;
+          final start = DateTime.fromMillisecondsSinceEpoch(item[1] as int);
+          final end = DateTime.fromMillisecondsSinceEpoch(item[2] as int);
+          if (end.isBefore(windowStart)) continue;
+          list.add(EpgProgram(
+            channelId: entry.key,
+            title: item[0] as String? ?? '',
+            start: start,
+            end: end,
+            description: item.length > 3 ? item[3] as String? : null,
+            category: item.length > 4 ? item[4] as String? : null,
+          ));
+        }
+        if (list.isNotEmpty) {
+          programs[entry.key] = list;
+        }
+      }
+
+      if (programs.isEmpty) return null;
+      return {
+        'updatedAtMs': updatedAtMs,
+        'programs': programs,
+        'channelNames': channelNames,
+        'nameIndex': nameIndex,
+      };
+    } catch (_) {
+      return null;
     }
   }
 
@@ -270,10 +446,12 @@ class EpgService {
       Map<String, dynamic> data) {
     try {
       final bytes = data['bytes'] as List<int>;
-      final isGzip = data['isGzip'] as bool;
+      final isGzipHint = data['isGzip'] as bool;
+      final hasGzipMagic =
+          bytes.length >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b;
 
       String content;
-      if (isGzip) {
+      if (isGzipHint || hasGzipMagic) {
         final decompressed = GZipCodec().decode(bytes);
         content = _decodeContentStatic(decompressed);
       } else {
@@ -283,6 +461,10 @@ class EpgService {
       final document = XmlDocument.parse(content);
       final tv = document.findElements('tv').firstOrNull;
       if (tv == null) return null;
+
+      final now = DateTime.now();
+      final windowStart = now.subtract(const Duration(hours: 2));
+      final windowEnd = now.add(const Duration(hours: 36));
 
       final programs = <String, List<EpgProgram>>{};
       final channelNames = <String, String>{};
@@ -321,6 +503,9 @@ class EpgService {
         final start = _parseDateTimeStatic(startStr);
         final end = _parseDateTimeStatic(stopStr);
         if (start == null || end == null) continue;
+
+        // 仅保留当前时间 -2h ~ +36h 内的节目，大幅减少低内存电视的堆占用
+        if (end.isBefore(windowStart) || start.isAfter(windowEnd)) continue;
 
         final title =
             programme.findElements('title').firstOrNull?.innerText ?? '';
@@ -482,5 +667,15 @@ class EpgService {
     _nameIndex.clear();
     _lookupCache.clear();
     _lastUpdate = null;
+    unawaited(_clearDiskCache());
+  }
+
+  Future<void> _clearDiskCache() async {
+    try {
+      final cacheFile = await _getCacheFile();
+      if (cacheFile != null && await cacheFile.exists()) {
+        await cacheFile.delete();
+      }
+    } catch (_) {}
   }
 }

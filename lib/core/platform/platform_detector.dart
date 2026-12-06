@@ -7,6 +7,7 @@ import '../services/service_locator.dart';
 class PlatformDetector {
   static late PlatformType _currentPlatform;
   static bool _isTV = false;
+  static bool _initialized = false;
   static const _channel = MethodChannel('com.flutteriptv/platform');
 
   static PlatformType get currentPlatform => _currentPlatform;
@@ -23,6 +24,7 @@ class PlatformDetector {
   static bool get useTouchInput => isMobile;
 
   static Future<void> init() async {
+    if (_initialized) return;
     if (kIsWeb) {
       _currentPlatform = PlatformType.web;
     } else if (Platform.isAndroid) {
@@ -39,6 +41,7 @@ class PlatformDetector {
     } else {
       _currentPlatform = PlatformType.unknown;
     }
+    _initialized = true;
   }
 
   static Future<void> _detectAndroidTV() async {

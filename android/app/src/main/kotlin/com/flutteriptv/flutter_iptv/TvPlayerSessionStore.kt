@@ -1,5 +1,8 @@
 package com.flutteriptv.flutter_iptv
 
+import androidx.media3.ui.AspectRatioFrameLayout
+import java.util.Collections
+
 /**
  * In-memory store for TV native player session catalog and user settings.
  * Avoids putting large channel lists into Fragment argument Bundles
@@ -14,6 +17,7 @@ object TvPlayerSessionStore {
     @Volatile var logos: List<String> = emptyList()
     @Volatile var epgIds: List<String> = emptyList()
     @Volatile var isSeekable: List<Boolean> = emptyList()
+    val favoriteIndexes: MutableSet<Int> = Collections.synchronizedSet(LinkedHashSet())
 
     @Volatile var bufferStrength: String = "fast"
     @Volatile var showFps: Boolean = true
@@ -29,6 +33,7 @@ object TvPlayerSessionStore {
     @Volatile var decodingMode: String = "auto"
     @Volatile var allowSoftwareFallback: Boolean = true
     @Volatile var defaultScreenPosition: Int = 1
+    @Volatile var aspectResizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT
 
     fun updateCatalog(
         urls: List<String>?,
@@ -46,6 +51,31 @@ object TvPlayerSessionStore {
         if (logos != null) this.logos = ArrayList(logos)
         if (epgIds != null) this.epgIds = ArrayList(epgIds)
         if (isSeekable != null) this.isSeekable = ArrayList(isSeekable)
+    }
+
+    fun updateFavorites(indices: List<Int>?) {
+        synchronized(favoriteIndexes) {
+            favoriteIndexes.clear()
+            if (indices != null) {
+                favoriteIndexes.addAll(indices)
+            }
+        }
+    }
+
+    fun setFavorite(index: Int, isFavorite: Boolean) {
+        synchronized(favoriteIndexes) {
+            if (isFavorite) {
+                favoriteIndexes.add(index)
+            } else {
+                favoriteIndexes.remove(index)
+            }
+        }
+    }
+
+    fun getFavoriteSnapshot(): List<Int> {
+        synchronized(favoriteIndexes) {
+            return favoriteIndexes.toList().sorted()
+        }
     }
 
     fun getSourcesForChannel(index: Int): List<String> {
