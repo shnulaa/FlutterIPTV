@@ -1,23 +1,23 @@
 {
-  "version": "1.5.25",
-  "build": 185,
-  "releaseDate": "2026-11-27",
+  "version": "1.5.26",
+  "build": 186,
+  "releaseDate": "2026-12-06",
   "assets": {
-    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.25/flutteriptv-Windows-x64-Setup.exe",
+    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.26/flutteriptv-Windows-x64-Setup.exe",
     "android_mobile": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.25/flutteriptv-Android-Mobile-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.25/flutteriptv-Android-Mobile-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.25/flutteriptv-Android-Mobile-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.26/flutteriptv-Android-Mobile-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.26/flutteriptv-Android-Mobile-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.26/flutteriptv-Android-Mobile-x86_64.apk"
     },
     "android_tv": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.25/flutteriptv-AndroidTV-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.25/flutteriptv-AndroidTV-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.25/flutteriptv-AndroidTV-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.26/flutteriptv-AndroidTV-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.26/flutteriptv-AndroidTV-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.26/flutteriptv-AndroidTV-x86_64.apk"
     }
   },
   "changelog": {
-    "zh": "- 优化：重构 Android TV 自动换源机制，支持真实流探活、3 路并发竞速换源、源健康度记忆、缓冲超时及直播断流自动恢复\n- 优化：升级 TV 原生 Media3 播放器核心，硬解优先并接入解码模式/软解回退设置，切换 OkHttp 共享连接池（支持自签名 HTTPS、RTSP 及单源请求头），新增 LoudnessEnhancer 真实音量增益与分屏画质限流\n- 修复：修复 TV 端第 50 个频道之后收藏/历史/记忆状态越界失效、单屏分屏互切丢失设置、分屏台标内存泄漏及大列表 Bundle 传参隐患",
-    "en": "- Improve: Refactor Android TV auto source switching with real stream probing, 3-way parallel failover, preferred source memory, buffering stall timeout, and live stream disconnect recovery\n- Improve: Optimize Android TV Media3 player core with hardware-first decoding, OkHttp shared connection pool (self-signed HTTPS, RTSP, per-URL headers), real LoudnessEnhancer volume boost, and multi-screen adaptive resolution/bitrate capping\n- Fix: Resolve TV channel index out-of-bounds bugs past the first 50 channels, preserve settings across single/multi-screen transitions, fix logo cache memory leaks, and avoid Fragment Bundle size limits"
+    "zh": "- 修复：解决 Android TV 端 ExoPlayer 无法播放无 .m3u8/.mpd 后缀的 HLS/DASH 直播流（3003 错误），新增响应头 Content-Type 识别、#EXTM3U/<MPD 包头嗅探及 3003 HLS 兜底重试并缓存 MIME 类型\n- 优化：为 TV 端播放器增加缓冲字节上限，防止 4K 50fps 等高码率直播流在电视端触发堆内存溢出\n- 修复：修复 Android TV 退出播放页时 wakelock_plus 抛出 PlatformException 的问题，统一由 Android 原生 FLAG_KEEP_SCREEN_ON 控制屏幕常亮",
+    "en": "- Fix: Resolve Android TV ExoPlayer 3003 playback failures on extensionless HLS/DASH streams via Content-Type detection, #EXTM3U/<MPD body sniffing, MIME caching, and 3003 HLS fallback retry\n- Improve: Add sample buffer byte caps to Android TV LoadControl to prevent OOM on high-bitrate 4K 50fps live streams\n- Fix: Resolve wakelock_plus PlatformException on Android TV player exit by using native FLAG_KEEP_SCREEN_ON for all Android devices"
   },
   "minVersion": "1.0.0"
 }
