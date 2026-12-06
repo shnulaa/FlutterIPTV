@@ -1322,10 +1322,7 @@ class MultiScreenPlayerFragment : Fragment() {
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
     }
 
-    /**
-     * Reads Flutter-bundled local channel logo assets (`assets/icons/img/*.webp`) directly from APK
-     * in < 1ms without touching the network.
-     */
+    // Reads Flutter-bundled local channel logo WebP assets under assets/icons/img/ directly from APK in < 1ms
     private fun loadFlutterAssetBitmap(assetPath: String): Bitmap? {
         val appCtx = context?.applicationContext ?: return null
         val cleanPath = assetPath.trimStart('/')
