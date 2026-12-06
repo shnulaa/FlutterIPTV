@@ -15,6 +15,7 @@ object TvPlayerSessionStore {
     @Volatile var groups: List<String> = emptyList()
     @Volatile var sources: List<List<String>> = emptyList()
     @Volatile var logos: List<String> = emptyList()
+    @Volatile var fallbackLogos: List<String> = emptyList()
     @Volatile var epgIds: List<String> = emptyList()
     @Volatile var isSeekable: List<Boolean> = emptyList()
     val favoriteIndexes: MutableSet<Int> = Collections.synchronizedSet(LinkedHashSet())
@@ -42,13 +43,15 @@ object TvPlayerSessionStore {
         sources: List<List<String>>?,
         logos: List<String>?,
         epgIds: List<String>? = null,
-        isSeekable: List<Boolean>? = null
+        isSeekable: List<Boolean>? = null,
+        fallbackLogos: List<String>? = null
     ) {
         if (urls != null) this.urls = ArrayList(urls)
         if (names != null) this.names = ArrayList(names)
         if (groups != null) this.groups = ArrayList(groups)
         if (sources != null) this.sources = sources.map { ArrayList(it) }
         if (logos != null) this.logos = ArrayList(logos)
+        if (fallbackLogos != null) this.fallbackLogos = ArrayList(fallbackLogos)
         if (epgIds != null) this.epgIds = ArrayList(epgIds)
         if (isSeekable != null) this.isSeekable = ArrayList(isSeekable)
     }

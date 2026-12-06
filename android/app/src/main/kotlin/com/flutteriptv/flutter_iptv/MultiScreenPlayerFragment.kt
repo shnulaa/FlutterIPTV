@@ -30,7 +30,8 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import okhttp3.Request
-import java.util.Collections
+import java.lang.ref.WeakReference
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -105,9 +106,17 @@ class MultiScreenPlayerFragment : Fragment() {
     private var channelGroups = arrayListOf<String>()
     private var channelSources = arrayListOf<ArrayList<String>>()
     private var channelLogos = arrayListOf<String>()
+    private var channelFallbackLogos = arrayListOf<String>()
 
-    private var categories = arrayListOf<String>()
-    private var categoryChannelCounts = hashMapOf<String, Int>()
+    private data class SelectorCategory(
+        val title: String,
+        val rawGroup: String?,
+        val count: Int,
+        val isAll: Boolean = false,
+        val isFavorites: Boolean = false
+    )
+
+    private var selectorCategories = arrayListOf<SelectorCategory>()
 
     // Settings
     private var initialChannelIndex = 0
@@ -139,8 +148,17 @@ class MultiScreenPlayerFragment : Fragment() {
     private var ignoreInitialKeyEvents = true
     private var initTime = 0L
 
-    // Lifecycle-managed executor for logo loading
+    // Lifecycle-managed executors for network logos and instant local APK asset logos
     private var imageExecutor: ExecutorService? = null
+    private var assetExecutor: ExecutorService? = null
+
+    private data class LogoTarget(
+        val imageViewRef: WeakReference<ImageView>,
+        val defaultViewRef: WeakReference<ImageView>,
+        val expectedTag: String
+    )
+
+    private val pendingLogoTargets = ConcurrentHashMap<String, MutableList<LogoTarget>>()
 
     var onCloseListener: (() -> Unit)? = null
     var onExitToNormalPlayer: ((Int, Int) -> Unit)? = null
@@ -155,14 +173,14 @@ class MultiScreenPlayerFragment : Fragment() {
 
         private const val MAX_LOGO_DIMENSION_PX = 160
         private const val LOGO_CACHE_MAX_KB = 12 * 1024 // 12 MB bounded cache
+        private const val LOGO_FAIL_COOLDOWN_MS = 5 * 60 * 1000L // 5 min retry cooldown for failed URLs
 
         private val imageCache = object : LruCache<String, Bitmap>(LOGO_CACHE_MAX_KB) {
             override fun sizeOf(key: String, value: Bitmap): Int {
                 return (value.byteCount / 1024).coerceAtLeast(1)
             }
         }
-        private val failedLogoUrls = Collections.synchronizedSet(hashSetOf<String>())
-        private val loadingLogoUrls = Collections.synchronizedSet(hashSetOf<String>())
+        private val failedLogoTimestamps = ConcurrentHashMap<String, Long>()
 
         fun newInstance(
             initialChannelIndex: Int = 0,
@@ -205,7 +223,8 @@ class MultiScreenPlayerFragment : Fragment() {
         ignoreInitialKeyEvents = true
         activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        imageExecutor = Executors.newFixedThreadPool(4)
+        imageExecutor = Executors.newFixedThreadPool(6)
+        assetExecutor = Executors.newFixedThreadPool(2)
 
         var restoreActiveIndex = -1
         var restoreFocusedIndex = -1
@@ -228,6 +247,7 @@ class MultiScreenPlayerFragment : Fragment() {
         channelGroups = ArrayList(TvPlayerSessionStore.groups)
         channelSources = ArrayList(TvPlayerSessionStore.sources.map { ArrayList(it) })
         channelLogos = ArrayList(TvPlayerSessionStore.logos)
+        channelFallbackLogos = ArrayList(TvPlayerSessionStore.fallbackLogos)
 
         volumeBoostDb = TvPlayerSessionStore.volumeBoostDb
         defaultScreenPosition = TvPlayerSessionStore.defaultScreenPosition
@@ -1040,6 +1060,9 @@ class MultiScreenPlayerFragment : Fragment() {
     }
 
     private fun handleKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (channelSelectorVisible) {
+            return true
+        }
         when (keyCode) {
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                 okLongPressRunnable?.let { handler.removeCallbacks(it) }
@@ -1249,8 +1272,11 @@ class MultiScreenPlayerFragment : Fragment() {
         leftLongPressRunnable = null
         rightLongPressRunnable = null
 
+        pendingLogoTargets.clear()
         imageExecutor?.shutdownNow()
         imageExecutor = null
+        assetExecutor?.shutdownNow()
+        assetExecutor = null
 
         for (i in 0..3) {
             volumeBoostControllers[i].release()
@@ -1267,7 +1293,16 @@ class MultiScreenPlayerFragment : Fragment() {
         applyAudioToAllScreens()
     }
 
-    // ==================== 台标图片加载（有界 LruCache + 采样缩放） ====================
+    // ==================== 台标图片加载（本地内置 WebP 兜底 + 并发合并回调 + LruCache） ====================
+
+    private fun isLogoUrlInFailCooldown(url: String): Boolean {
+        val failedAt = failedLogoTimestamps[url] ?: return false
+        if (System.currentTimeMillis() - failedAt < LOGO_FAIL_COOLDOWN_MS) {
+            return true
+        }
+        failedLogoTimestamps.remove(url)
+        return false
+    }
 
     private fun decodeSampledLogo(bytes: ByteArray): Bitmap? {
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -1287,94 +1322,230 @@ class MultiScreenPlayerFragment : Fragment() {
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
     }
 
-    private fun fetchLogoBitmap(url: String): Bitmap? {
+    /**
+     * Reads Flutter-bundled local channel logo assets (`assets/icons/img/*.webp`) directly from APK
+     * in < 1ms without touching the network.
+     */
+    private fun loadFlutterAssetBitmap(assetPath: String): Bitmap? {
+        val appCtx = context?.applicationContext ?: return null
+        val cleanPath = assetPath.trimStart('/')
+        return try {
+            appCtx.assets.open("flutter_assets/$cleanPath").use { input ->
+                val bytes = input.readBytes()
+                if (bytes.isEmpty()) null else decodeSampledLogo(bytes)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun fetchNetworkLogoBitmap(url: String): Bitmap? {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", userAgent)
+            .header("Accept", "image/webp,image/png,image/jpeg,image/*;q=0.8")
             .build()
         return TvPlayerCore.logoClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
+            val contentType = response.header("Content-Type")?.lowercase() ?: ""
+            if (contentType.contains("text/html") || contentType.contains("svg")) {
+                return null
+            }
             val bytes = response.body?.bytes() ?: return null
             if (bytes.isEmpty()) return null
             decodeSampledLogo(bytes)
         }
     }
 
-    private fun loadImageAsync(url: String, imageView: ImageView, defaultView: ImageView) {
-        imageView.tag = url
-        if (url.isEmpty() || failedLogoUrls.contains(url)) {
-            imageView.visibility = View.GONE
-            defaultView.visibility = View.VISIBLE
-            return
-        }
+    private fun applyBitmapToView(bitmap: Bitmap, imageView: ImageView, defaultView: ImageView) {
+        imageView.setImageBitmap(bitmap)
+        imageView.visibility = View.VISIBLE
+        defaultView.visibility = View.GONE
+    }
 
-        val cached = imageCache.get(url)
-        if (cached != null) {
-            imageView.setImageBitmap(cached)
-            imageView.visibility = View.VISIBLE
-            defaultView.visibility = View.GONE
-            return
-        }
-
+    private fun showDefaultLogo(imageView: ImageView, defaultView: ImageView) {
+        imageView.setImageDrawable(null)
         imageView.visibility = View.GONE
         defaultView.visibility = View.VISIBLE
+    }
 
-        if (!loadingLogoUrls.add(url)) return
+    private fun loadChannelLogo(
+        primaryUrl: String,
+        fallbackAsset: String,
+        imageView: ImageView,
+        defaultView: ImageView
+    ) {
+        val trimmedPrimary = primaryUrl.trim()
+        val trimmedFallback = fallbackAsset.trim()
+        val tagKey = "$trimmedPrimary|$trimmedFallback"
+        imageView.tag = tagKey
 
-        val executor = imageExecutor
+        val primaryIsAsset = trimmedPrimary.startsWith("assets/")
+        val primaryIsHttp = trimmedPrimary.startsWith("http://", ignoreCase = true) ||
+            trimmedPrimary.startsWith("https://", ignoreCase = true)
+        val fallbackIsAsset = trimmedFallback.startsWith("assets/")
+
+        // 1. Immediate memory cache hit on primary logo
+        if (trimmedPrimary.isNotEmpty()) {
+            val primaryKey = if (primaryIsAsset) "asset:$trimmedPrimary" else trimmedPrimary
+            val cachedPrimary = imageCache.get(primaryKey)
+            if (cachedPrimary != null) {
+                applyBitmapToView(cachedPrimary, imageView, defaultView)
+                return
+            }
+        }
+
+        // 2. Show cached local fallback immediately (zero blank grey flicker) while network logo fetches
+        val fallbackCacheKey = if (fallbackIsAsset) "asset:$trimmedFallback" else ""
+        val cachedFallback = if (fallbackCacheKey.isNotEmpty()) imageCache.get(fallbackCacheKey) else null
+        if (cachedFallback != null) {
+            applyBitmapToView(cachedFallback, imageView, defaultView)
+        } else {
+            showDefaultLogo(imageView, defaultView)
+        }
+
+        // 3. If primary itself is a local APK asset, decode on dedicated fast assetExecutor
+        if (primaryIsAsset) {
+            enqueueLogoLoad(
+                cacheKey = "asset:$trimmedPrimary",
+                target = LogoTarget(WeakReference(imageView), WeakReference(defaultView), tagKey),
+                useAssetPool = true
+            ) {
+                loadFlutterAssetBitmap(trimmedPrimary)
+            }
+            return
+        }
+
+        // 4. Load local APK fallback asset on dedicated fast pool so slow network URLs never block local logos
+        if (fallbackIsAsset && cachedFallback == null) {
+            enqueueLogoLoad(
+                cacheKey = fallbackCacheKey,
+                target = LogoTarget(WeakReference(imageView), WeakReference(defaultView), tagKey),
+                useAssetPool = true
+            ) {
+                loadFlutterAssetBitmap(trimmedFallback)
+            }
+        }
+
+        // 5. Fetch remote M3U logo in parallel (coalesced per URL; upgrades fallback when ready)
+        if (primaryIsHttp && !isLogoUrlInFailCooldown(trimmedPrimary)) {
+            enqueueLogoLoad(
+                cacheKey = trimmedPrimary,
+                target = LogoTarget(WeakReference(imageView), WeakReference(defaultView), tagKey),
+                useAssetPool = false
+            ) {
+                fetchNetworkLogoBitmap(trimmedPrimary)
+            }
+        }
+    }
+
+    /**
+     * Coalesces concurrent requests (both preload and visible ViewHolders) by cacheKey so every
+     * waiting ImageView is updated once the single fetch finishes (fixes preload vs bind race).
+     */
+    private fun enqueueLogoLoad(
+        cacheKey: String,
+        target: LogoTarget?,
+        useAssetPool: Boolean,
+        loader: () -> Bitmap?
+    ) {
+        if (imageCache.get(cacheKey) != null) {
+            val cached = imageCache.get(cacheKey)
+            if (cached != null && target != null) {
+                val iv = target.imageViewRef.get()
+                val dv = target.defaultViewRef.get()
+                if (iv != null && dv != null && iv.tag == target.expectedTag) {
+                    applyBitmapToView(cached, iv, dv)
+                }
+            }
+            return
+        }
+
+        var shouldStartLoad = false
+        synchronized(pendingLogoTargets) {
+            val existing = pendingLogoTargets[cacheKey]
+            if (existing != null) {
+                if (target != null) existing.add(target)
+            } else {
+                val list = mutableListOf<LogoTarget>()
+                if (target != null) list.add(target)
+                pendingLogoTargets[cacheKey] = list
+                shouldStartLoad = true
+            }
+        }
+
+        if (!shouldStartLoad) return
+
+        val executor = if (useAssetPool) assetExecutor else imageExecutor
         if (executor == null || executor.isShutdown) {
-            loadingLogoUrls.remove(url)
+            pendingLogoTargets.remove(cacheKey)
             return
         }
 
         executor.execute {
-            try {
-                val bitmap = fetchLogoBitmap(url)
-                if (bitmap != null) {
-                    imageCache.put(url, bitmap)
-                    handler.post {
-                        if (isAdded && view != null && imageView.tag == url) {
-                            imageView.setImageBitmap(bitmap)
-                            imageView.visibility = View.VISIBLE
-                            defaultView.visibility = View.GONE
+            val bitmap = try {
+                loader()
+            } catch (_: Exception) {
+                null
+            }
+
+            if (bitmap != null) {
+                imageCache.put(cacheKey, bitmap)
+                failedLogoTimestamps.remove(cacheKey)
+            } else if (!useAssetPool) {
+                failedLogoTimestamps[cacheKey] = System.currentTimeMillis()
+            }
+
+            val targets = synchronized(pendingLogoTargets) {
+                pendingLogoTargets.remove(cacheKey)?.toList() ?: emptyList()
+            }
+
+            if (bitmap != null && targets.isNotEmpty()) {
+                handler.post {
+                    if (!isAdded || view == null) return@post
+                    for (t in targets) {
+                        val iv = t.imageViewRef.get() ?: continue
+                        val dv = t.defaultViewRef.get() ?: continue
+                        if (iv.tag == t.expectedTag) {
+                            // Never downgrade an already-displayed primary network logo with a late fallback
+                            if (useAssetPool) {
+                                val primaryUrl = t.expectedTag.substringBefore('|')
+                                if (primaryUrl.startsWith("http", ignoreCase = true) &&
+                                    imageCache.get(primaryUrl) != null
+                                ) {
+                                    continue
+                                }
+                            }
+                            applyBitmapToView(bitmap, iv, dv)
                         }
                     }
-                } else {
-                    failedLogoUrls.add(url)
                 }
-            } catch (_: Exception) {
-                failedLogoUrls.add(url)
-            } finally {
-                loadingLogoUrls.remove(url)
             }
         }
     }
 
     private fun preloadLogos(startIndex: Int, count: Int) {
-        val executor = imageExecutor ?: return
-        if (executor.isShutdown) return
-
         val endIndex = minOf(startIndex + count, cachedFilteredChannels.size)
         for (i in startIndex until endIndex) {
             val channelIndex = cachedFilteredChannels[i]
-            val logoUrl = channelLogos.getOrElse(channelIndex) { "" }
-            if (logoUrl.isEmpty() || imageCache.get(logoUrl) != null || failedLogoUrls.contains(logoUrl)) {
-                continue
-            }
-            if (!loadingLogoUrls.add(logoUrl)) continue
-
-            executor.execute {
-                try {
-                    val bitmap = fetchLogoBitmap(logoUrl)
-                    if (bitmap != null) {
-                        imageCache.put(logoUrl, bitmap)
-                    } else {
-                        failedLogoUrls.add(logoUrl)
+            val fallbackAsset = channelFallbackLogos.getOrElse(channelIndex) { "" }.trim()
+            if (fallbackAsset.startsWith("assets/")) {
+                val assetKey = "asset:$fallbackAsset"
+                if (imageCache.get(assetKey) == null) {
+                    enqueueLogoLoad(assetKey, target = null, useAssetPool = true) {
+                        loadFlutterAssetBitmap(fallbackAsset)
                     }
-                } catch (_: Exception) {
-                    failedLogoUrls.add(logoUrl)
-                } finally {
-                    loadingLogoUrls.remove(logoUrl)
+                }
+            }
+
+            val logoUrl = channelLogos.getOrElse(channelIndex) { "" }.trim()
+            if (logoUrl.startsWith("http://", ignoreCase = true) ||
+                logoUrl.startsWith("https://", ignoreCase = true)
+            ) {
+                if (imageCache.get(logoUrl) == null && !isLogoUrlInFailCooldown(logoUrl)) {
+                    enqueueLogoLoad(logoUrl, target = null, useAssetPool = false) {
+                        fetchNetworkLogoBitmap(logoUrl)
+                    }
                 }
             }
         }
@@ -1383,30 +1554,61 @@ class MultiScreenPlayerFragment : Fragment() {
     // ==================== 频道选择器 ====================
 
     private fun buildCategoryData() {
-        categories.clear()
-        categoryChannelCounts.clear()
-        for (group in channelGroups) {
-            categoryChannelCounts[group] = (categoryChannelCounts[group] ?: 0) + 1
+        selectorCategories.clear()
+        selectorCategories.add(
+            SelectorCategory(
+                title = getString(R.string.all_channels),
+                rawGroup = null,
+                count = channelUrls.size,
+                isAll = true
+            )
+        )
+
+        val favIndices = TvPlayerSessionStore.getFavoriteSnapshot().filter { it in channelUrls.indices }
+        if (favIndices.isNotEmpty()) {
+            selectorCategories.add(
+                SelectorCategory(
+                    title = getString(R.string.favorites_category),
+                    rawGroup = null,
+                    count = favIndices.size,
+                    isFavorites = true
+                )
+            )
         }
-        categories.addAll(channelGroups.distinct())
+
+        val uncategorized = getString(R.string.uncategorized)
+        val groupOrder = mutableListOf<String>()
+        val groupCounts = hashMapOf<String, Int>()
+        for (group in channelGroups) {
+            if (!groupCounts.containsKey(group)) {
+                groupOrder.add(group)
+            }
+            groupCounts[group] = (groupCounts[group] ?: 0) + 1
+        }
+        for (rawGroup in groupOrder) {
+            selectorCategories.add(
+                SelectorCategory(
+                    title = rawGroup.ifEmpty { uncategorized },
+                    rawGroup = rawGroup,
+                    count = groupCounts[rawGroup] ?: 0
+                )
+            )
+        }
     }
 
     private fun rebuildFilteredChannels() {
-        cachedFilteredChannels = if (selectedCategoryIndex == 0) {
-            channelUrls.indices.toList()
-        } else {
-            val categoryName = categories.getOrNull(selectedCategoryIndex - 1)
-            if (categoryName == null) {
-                emptyList()
-            } else {
-                channelUrls.indices.filter { channelGroups.getOrNull(it) == categoryName }
-            }
+        val category = selectorCategories.getOrNull(selectedCategoryIndex)
+        cachedFilteredChannels = when {
+            category == null || category.isAll -> channelUrls.indices.toList()
+            category.isFavorites -> TvPlayerSessionStore.getFavoriteSnapshot().filter { it in channelUrls.indices }
+            else -> channelUrls.indices.filter { channelGroups.getOrNull(it) == category.rawGroup }
         }
     }
 
     private fun showChannelSelector(screenIndex: Int) {
         targetScreenForSelector = screenIndex
         channelSelectorVisible = true
+        buildCategoryData()
         selectedCategoryIndex = 0
         categoryFocusIndex = 0
         channelFocusIndex = 0
@@ -1427,22 +1629,30 @@ class MultiScreenPlayerFragment : Fragment() {
     }
 
     private fun updateChannelGrid() {
-        if (selectedCategoryIndex == 0) {
-            selectorCategoryTitle.text = getString(R.string.all_channels)
-            selectorChannelCount.text = getString(R.string.channel_count, channelUrls.size)
-        } else {
-            val name = categories.getOrElse(selectedCategoryIndex - 1) { "" }
-            selectorCategoryTitle.text = name
-            selectorChannelCount.text = getString(R.string.channel_count, categoryChannelCounts[name] ?: 0)
-        }
-
+        val category = selectorCategories.getOrNull(selectedCategoryIndex)
+        selectorCategoryTitle.text = category?.title ?: getString(R.string.all_channels)
         rebuildFilteredChannels()
+        selectorChannelCount.text = getString(R.string.channel_count, cachedFilteredChannels.size)
         channelGrid.adapter?.notifyDataSetChanged()
-        preloadLogos(0, 20)
+        // Preload items just beyond initial viewport (visible items bind immediately via coalesced queue)
+        preloadLogos(0, 25)
+    }
+
+    private fun moveChannelGridFocus(newFocus: Int) {
+        if (cachedFilteredChannels.isEmpty()) return
+        val clamped = newFocus.coerceIn(0, cachedFilteredChannels.size - 1)
+        if (clamped == channelFocusIndex) return
+        val oldIndex = channelFocusIndex
+        channelFocusIndex = clamped
+        channelGrid.adapter?.notifyItemChanged(oldIndex)
+        channelGrid.adapter?.notifyItemChanged(channelFocusIndex)
+        channelGrid.scrollToPosition(channelFocusIndex)
+        preloadLogos(channelFocusIndex, 20)
     }
 
     private fun handleSelectorKeyDown(keyCode: Int): Boolean {
         val columns = 5
+        val pageJump = columns * 3
         when (keyCode) {
             KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
                 hideChannelSelector()
@@ -1451,11 +1661,7 @@ class MultiScreenPlayerFragment : Fragment() {
             KeyEvent.KEYCODE_DPAD_LEFT -> {
                 if (!isCategoryFocused) {
                     if (channelFocusIndex % columns > 0) {
-                        val oldIndex = channelFocusIndex
-                        channelFocusIndex--
-                        channelGrid.adapter?.notifyItemChanged(oldIndex)
-                        channelGrid.adapter?.notifyItemChanged(channelFocusIndex)
-                        channelGrid.scrollToPosition(channelFocusIndex)
+                        moveChannelGridFocus(channelFocusIndex - 1)
                     } else {
                         val oldChannelFocus = channelFocusIndex
                         isCategoryFocused = true
@@ -1467,6 +1673,13 @@ class MultiScreenPlayerFragment : Fragment() {
             }
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
                 if (isCategoryFocused) {
+                    if (categoryFocusIndex != selectedCategoryIndex) {
+                        val oldSelected = selectedCategoryIndex
+                        selectedCategoryIndex = categoryFocusIndex
+                        categoryList.adapter?.notifyItemChanged(oldSelected)
+                        categoryList.adapter?.notifyItemChanged(selectedCategoryIndex)
+                        updateChannelGrid()
+                    }
                     if (cachedFilteredChannels.isNotEmpty()) {
                         isCategoryFocused = false
                         channelFocusIndex = 0
@@ -1478,11 +1691,7 @@ class MultiScreenPlayerFragment : Fragment() {
                     if (channelFocusIndex % columns < columns - 1 &&
                         channelFocusIndex + 1 < cachedFilteredChannels.size
                     ) {
-                        val oldIndex = channelFocusIndex
-                        channelFocusIndex++
-                        channelGrid.adapter?.notifyItemChanged(oldIndex)
-                        channelGrid.adapter?.notifyItemChanged(channelFocusIndex)
-                        channelGrid.scrollToPosition(channelFocusIndex)
+                        moveChannelGridFocus(channelFocusIndex + 1)
                     }
                 }
                 return true
@@ -1497,17 +1706,13 @@ class MultiScreenPlayerFragment : Fragment() {
                         categoryList.scrollToPosition(categoryFocusIndex)
                     }
                 } else if (channelFocusIndex >= columns) {
-                    val oldIndex = channelFocusIndex
-                    channelFocusIndex -= columns
-                    channelGrid.adapter?.notifyItemChanged(oldIndex)
-                    channelGrid.adapter?.notifyItemChanged(channelFocusIndex)
-                    channelGrid.scrollToPosition(channelFocusIndex)
+                    moveChannelGridFocus(channelFocusIndex - columns)
                 }
                 return true
             }
             KeyEvent.KEYCODE_DPAD_DOWN -> {
                 if (isCategoryFocused) {
-                    val maxIndex = categories.size
+                    val maxIndex = (selectorCategories.size - 1).coerceAtLeast(0)
                     if (categoryFocusIndex < maxIndex) {
                         val oldIndex = categoryFocusIndex
                         categoryFocusIndex++
@@ -1516,12 +1721,19 @@ class MultiScreenPlayerFragment : Fragment() {
                         categoryList.scrollToPosition(categoryFocusIndex)
                     }
                 } else if (channelFocusIndex + columns < cachedFilteredChannels.size) {
-                    val oldIndex = channelFocusIndex
-                    channelFocusIndex += columns
-                    channelGrid.adapter?.notifyItemChanged(oldIndex)
-                    channelGrid.adapter?.notifyItemChanged(channelFocusIndex)
-                    channelGrid.scrollToPosition(channelFocusIndex)
-                    preloadLogos(channelFocusIndex, 15)
+                    moveChannelGridFocus(channelFocusIndex + columns)
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {
+                if (!isCategoryFocused && cachedFilteredChannels.isNotEmpty()) {
+                    moveChannelGridFocus(channelFocusIndex - pageJump)
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                if (!isCategoryFocused && cachedFilteredChannels.isNotEmpty()) {
+                    moveChannelGridFocus(channelFocusIndex + pageJump)
                 }
                 return true
             }
@@ -1561,17 +1773,12 @@ class MultiScreenPlayerFragment : Fragment() {
         }
 
         override fun onBindViewHolder(holder: ViewHolder, position: Int) {
+            val item = selectorCategories.getOrNull(position) ?: return
             val isSelected = position == selectedCategoryIndex
             val isFocused = isCategoryFocused && position == categoryFocusIndex
 
-            if (position == 0) {
-                holder.name.text = getString(R.string.all_channels)
-                holder.count.text = channelUrls.size.toString()
-            } else {
-                val categoryName = categories[position - 1]
-                holder.name.text = categoryName
-                holder.count.text = (categoryChannelCounts[categoryName] ?: 0).toString()
-            }
+            holder.name.text = item.title
+            holder.count.text = item.count.toString()
 
             holder.indicator.visibility = if (isSelected) View.VISIBLE else View.INVISIBLE
             holder.name.setTextColor(if (isSelected) 0xFFE91E63.toInt() else Color.WHITE)
@@ -1584,7 +1791,7 @@ class MultiScreenPlayerFragment : Fragment() {
             )
         }
 
-        override fun getItemCount(): Int = categories.size + 1
+        override fun getItemCount(): Int = selectorCategories.size
     }
 
     inner class ChannelAdapter : RecyclerView.Adapter<ChannelAdapter.ViewHolder>() {
@@ -1592,6 +1799,7 @@ class MultiScreenPlayerFragment : Fragment() {
         inner class ViewHolder(view: View) : RecyclerView.ViewHolder(view) {
             val logo: ImageView = view.findViewById(R.id.channel_logo)
             val defaultLogo: ImageView = view.findViewById(R.id.default_logo)
+            val playingBadge: TextView? = view.findViewById(R.id.playing_screen_badge)
             val name: TextView = view.findViewById(R.id.channel_name)
             val bgView: View? = view.findViewById(R.id.item_background)
         }
@@ -1610,8 +1818,17 @@ class MultiScreenPlayerFragment : Fragment() {
 
             holder.name.text = channelNames.getOrElse(channelIndex) { "Channel ${channelIndex + 1}" }
 
+            val playingScreenIdx = screenStates.indexOfFirst { it.channelIndex == channelIndex }
+            if (playingScreenIdx >= 0) {
+                holder.playingBadge?.text = "${playingScreenIdx + 1}"
+                holder.playingBadge?.visibility = View.VISIBLE
+            } else {
+                holder.playingBadge?.visibility = View.GONE
+            }
+
             val logoUrl = channelLogos.getOrElse(channelIndex) { "" }
-            loadImageAsync(logoUrl, holder.logo, holder.defaultLogo)
+            val fallbackLogo = channelFallbackLogos.getOrElse(channelIndex) { "" }
+            loadChannelLogo(logoUrl, fallbackLogo, holder.logo, holder.defaultLogo)
 
             holder.bgView?.setBackgroundResource(
                 if (isFocused) R.drawable.channel_grid_item_focused else R.drawable.channel_grid_item_bg

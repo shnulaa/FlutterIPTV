@@ -80,6 +80,49 @@ class NativePlayerChannel {
     return result;
   }
 
+  /// Resolves built-in local fallback logo asset paths (`assets/icons/img/*.webp`) for each channel
+  /// so native Android TV multi-screen selector can render crisp logos instantly even when M3U logoUrl is empty or unreachable.
+  static List<String> _resolveFallbackLogos(
+    List<String>? urls,
+    List<String>? names,
+    List<String>? explicitFallbackLogos,
+  ) {
+    if (explicitFallbackLogos != null && explicitFallbackLogos.isNotEmpty) {
+      return explicitFallbackLogos;
+    }
+    if (_channelProvider == null) return const [];
+    final allChannels = _channelProvider!.allChannels;
+    if (allChannels.isEmpty) return const [];
+
+    String resolveChannelFallback(String name, String? dbFallback) {
+      if (dbFallback != null && dbFallback.isNotEmpty) return dbFallback;
+      try {
+        return ServiceLocator.channelLogo.findCachedLogoUrl(name) ?? '';
+      } catch (_) {
+        return '';
+      }
+    }
+
+    if (urls != null && urls.length == allChannels.length) {
+      return allChannels
+          .map((c) => resolveChannelFallback(c.name, c.fallbackLogoUrl))
+          .toList();
+    }
+    if (names != null && names.isNotEmpty) {
+      final byName = <String, String>{};
+      for (final c in allChannels) {
+        final fb = c.fallbackLogoUrl;
+        if (fb != null && fb.isNotEmpty) {
+          byName.putIfAbsent(c.name, () => fb);
+        }
+      }
+      return names
+          .map((n) => resolveChannelFallback(n, byName[n]))
+          .toList();
+    }
+    return const [];
+  }
+
   static Map<String, dynamic>? _getEpgInfo(String? epgId, String? channelName) {
     final epgService = EpgService();
     final currentProgram = epgService.getCurrentProgram(epgId, channelName);
@@ -343,6 +386,7 @@ class NativePlayerChannel {
     List<String>? groups,
     List<List<String>>? sources, // 每个频道的所有源
     List<String>? logos, // 每个频道的台标URL
+    List<String>? fallbackLogos, // 每个频道的内置本地备用台标路径
     List<String>? epgIds, // 每个频道的EPG ID
     List<bool>? isSeekable, // 每个频道是否可拖动（点播/回放）
     bool isDlnaMode = false,
@@ -367,6 +411,9 @@ class NativePlayerChannel {
       _onPlayerClosedCallback = onClosed;
 
       final favoriteIndexes = isDlnaMode ? const <int>[] : _getFavoriteIndexes();
+      final resolvedFallbackLogos = isDlnaMode
+          ? const <String>[]
+          : _resolveFallbackLogos(urls, names, fallbackLogos);
 
       ServiceLocator.log.d(
           'NativePlayerChannel: launching player with url=$url, name=$name, index=$index, channels=${urls?.length ?? 0}, favorites=${favoriteIndexes.length}, isDlna=$isDlnaMode, buffer=$bufferStrength, volumeBoost=$volumeBoostDb, decodingMode=$decodingMode, allowSoftwareFallback=$allowSoftwareFallback, progressBarMode=$progressBarMode, seekStepSeconds=$seekStepSeconds, showChannelName=$showChannelName, userAgent=$userAgent, showUserAgent=$showUserAgent');
@@ -379,6 +426,7 @@ class NativePlayerChannel {
         'groups': groups,
         'sources': sources, // 传递每个频道的所有源
         'logos': logos, // 传递每个频道的台标URL
+        'fallbackLogos': resolvedFallbackLogos, // 传递内置本地备用台标路径
         'epgIds': epgIds, // 传递每个频道的EPG ID
         'isSeekable': isSeekable, // 传递每个频道是否可拖动
         'favoriteIndexes': favoriteIndexes, // 传递收藏频道索引（用于在播放器分类栏置顶显示）
@@ -473,6 +521,7 @@ class NativePlayerChannel {
     required List<String> groups,
     List<List<String>>? sources,
     List<String>? logos,
+    List<String>? fallbackLogos,
     int initialChannelIndex = 0,
     int volumeBoostDb = 0,
     int defaultScreenPosition = 1, // 1-4 对应四个屏幕位置
@@ -490,14 +539,19 @@ class NativePlayerChannel {
       init(); // Ensure initialized
       _onMultiScreenClosedCallback = onClosed;
 
+      final favoriteIndexes = _getFavoriteIndexes();
+      final resolvedFallbackLogos = _resolveFallbackLogos(urls, names, fallbackLogos);
+
       ServiceLocator.log.d(
-          'NativePlayerChannel: launching multi-screen with ${urls.length} channels, initial=$initialChannelIndex, volumeBoost=$volumeBoostDb, defaultScreen=$defaultScreenPosition, restoreActive=$restoreActiveIndex, restoreChannels=$restoreScreenChannels, restoreSources=$restoreScreenSourceIndexes, buffer=$bufferStrength, decodingMode=$decodingMode, showChannelName=$showChannelName, userAgent=$userAgent');
+          'NativePlayerChannel: launching multi-screen with ${urls.length} channels, favorites=${favoriteIndexes.length}, initial=$initialChannelIndex, volumeBoost=$volumeBoostDb, defaultScreen=$defaultScreenPosition, restoreActive=$restoreActiveIndex, restoreChannels=$restoreScreenChannels, restoreSources=$restoreScreenSourceIndexes, buffer=$bufferStrength, decodingMode=$decodingMode, showChannelName=$showChannelName, userAgent=$userAgent');
       final result = await _channel.invokeMethod<bool>('launchMultiScreen', {
         'urls': urls,
         'names': names,
         'groups': groups,
         'sources': sources,
         'logos': logos,
+        'fallbackLogos': resolvedFallbackLogos,
+        'favoriteIndexes': favoriteIndexes,
         'initialChannelIndex': initialChannelIndex,
         'volumeBoostDb': volumeBoostDb,
         'defaultScreenPosition': defaultScreenPosition,

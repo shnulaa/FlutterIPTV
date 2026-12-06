@@ -121,6 +121,7 @@ class MainActivity : FlutterFragmentActivity() {
                     @Suppress("UNCHECKED_CAST")
                     val sources = call.argument<List<List<String>>>("sources")
                     val logos = call.argument<List<String>>("logos")
+                    val fallbackLogos = call.argument<List<String>>("fallbackLogos")
                     val epgIds = call.argument<List<String>>("epgIds")
                     val isSeekable = call.argument<List<Boolean>>("isSeekable")
                     val favoriteIndexes = call.argument<List<Int>>("favoriteIndexes")
@@ -142,7 +143,16 @@ class MainActivity : FlutterFragmentActivity() {
 
                     // Persist settings and catalog in memory store (avoids Fragment Bundle 1MB Binder limit)
                     if (!isDlnaMode) {
-                        TvPlayerSessionStore.updateCatalog(urls, names, groups, sources, logos, epgIds, isSeekable)
+                        TvPlayerSessionStore.updateCatalog(
+                            urls = urls,
+                            names = names,
+                            groups = groups,
+                            sources = sources,
+                            logos = logos,
+                            epgIds = epgIds,
+                            isSeekable = isSeekable,
+                            fallbackLogos = fallbackLogos
+                        )
                         TvPlayerSessionStore.updateFavorites(favoriteIndexes)
                     }
                     TvPlayerSessionStore.bufferStrength = bufferStrength
@@ -218,6 +228,8 @@ class MainActivity : FlutterFragmentActivity() {
                     @Suppress("UNCHECKED_CAST")
                     val sources = call.argument<List<List<String>>>("sources")
                     val logos = call.argument<List<String>>("logos")
+                    val fallbackLogos = call.argument<List<String>>("fallbackLogos")
+                    val favoriteIndexes = call.argument<List<Int>>("favoriteIndexes")
                     val initialChannelIndex = call.argument<Int>("initialChannelIndex") ?: 0
                     val volumeBoostDb = call.argument<Int>("volumeBoostDb") ?: 0
                     val defaultScreenPosition = call.argument<Int>("defaultScreenPosition") ?: 1
@@ -233,7 +245,17 @@ class MainActivity : FlutterFragmentActivity() {
                         ?: TvPlayerSessionStore.allowSoftwareFallback
 
                     if (urls != null && names != null && groups != null) {
-                        TvPlayerSessionStore.updateCatalog(urls, names, groups, sources, logos)
+                        TvPlayerSessionStore.updateCatalog(
+                            urls = urls,
+                            names = names,
+                            groups = groups,
+                            sources = sources,
+                            logos = logos,
+                            fallbackLogos = fallbackLogos
+                        )
+                        if (favoriteIndexes != null) {
+                            TvPlayerSessionStore.updateFavorites(favoriteIndexes)
+                        }
                         TvPlayerSessionStore.volumeBoostDb = volumeBoostDb
                         TvPlayerSessionStore.defaultScreenPosition = defaultScreenPosition
                         TvPlayerSessionStore.showChannelName = showChannelName

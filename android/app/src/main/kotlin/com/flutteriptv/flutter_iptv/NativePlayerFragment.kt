@@ -221,6 +221,7 @@ class NativePlayerFragment : Fragment() {
 
     private var lastEpgChannelIndex = -1
     private var lastEpgFetchTimeMs = 0L
+    private var epgRetryRunnable: Runnable? = null
 
     // Video metrics
     private var videoWidth = 0
@@ -2541,7 +2542,7 @@ class NativePlayerFragment : Fragment() {
         startChannelPlayback(requestedSourceIndex = 0)
     }
 
-    private fun refreshEpgInfo(force: Boolean = false) {
+    private fun refreshEpgInfo(force: Boolean = false, allowRetry: Boolean = true) {
         if (!isAdded || activity == null) return
 
         if (isDlnaMode || channelNames.isEmpty() || currentIndex !in channelNames.indices) {
@@ -2555,8 +2556,9 @@ class NativePlayerFragment : Fragment() {
         if (!force && lastEpgChannelIndex == currentIndex && now - lastEpgFetchTimeMs < EPG_THROTTLE_MS) {
             return
         }
-        lastEpgChannelIndex = currentIndex
-        lastEpgFetchTimeMs = now
+
+        epgRetryRunnable?.let { handler.removeCallbacks(it) }
+        epgRetryRunnable = null
 
         val requestIndex = currentIndex
         val name = channelNames[currentIndex]
@@ -2593,8 +2595,22 @@ class NativePlayerFragment : Fragment() {
                     }
 
                     epgContainer.visibility = if (hasContent) View.VISIBLE else View.GONE
+                    if (hasContent) {
+                        // Only throttle subsequent EPG queries once valid EPG data has been received
+                        lastEpgChannelIndex = requestIndex
+                        lastEpgFetchTimeMs = System.currentTimeMillis()
+                    }
                 } else {
                     epgContainer.visibility = View.GONE
+                    // If EPG was still loading in background on app startup, retry once shortly
+                    if (allowRetry) {
+                        epgRetryRunnable = Runnable {
+                            if (isAdded && view != null && currentIndex == requestIndex) {
+                                refreshEpgInfo(force = true, allowRetry = false)
+                            }
+                        }
+                        handler.postDelayed(epgRetryRunnable!!, 4_000L)
+                    }
                 }
             }
         }
@@ -2971,6 +2987,7 @@ class NativePlayerFragment : Fragment() {
         leftKeyShortPressRunnable = null
         numberInputCommitRunnable = null
         channelSwitchDebounceRunnable = null
+        epgRetryRunnable = null
         fpsUpdateRunnable = null
         clockUpdateRunnable = null
         progressUpdateRunnable = null

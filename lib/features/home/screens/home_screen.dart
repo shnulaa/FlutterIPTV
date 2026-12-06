@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -294,18 +295,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
           activePlaylist!.epgUrl!.isNotEmpty) {
         ServiceLocator.log
             .d('HomeScreen: 初始加载播放列表的 EPG URL: ${activePlaylist.epgUrl}');
-        // Background loading - don't block UI
-        await epgProvider.loadEpg(
+        // Fire-and-forget background loading so Home UI and autoPlay are never blocked by EPG download/parse
+        unawaited(epgProvider.loadEpg(
           activePlaylist.epgUrl!,
           fallbackUrl: settingsProvider.epgUrl,
           silent: true,
-        );
+        ));
       } else if (settingsProvider.epgUrl != null &&
           settingsProvider.epgUrl!.isNotEmpty) {
         ServiceLocator.log
             .d('HomeScreen: 初始加载设置中的兜底 EPG URL: ${settingsProvider.epgUrl}');
-        // Background loading - don't block UI
-        await epgProvider.loadEpg(settingsProvider.epgUrl!, silent: true);
+        unawaited(epgProvider.loadEpg(settingsProvider.epgUrl!, silent: true));
       } else {
         ServiceLocator.log.d('HomeScreen: 没有可用的 EPG URL（播放列表和设置中都没有配置）');
       }
@@ -323,13 +323,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
           if (settingsProvider.rememberLastChannel &&
               settingsProvider.lastChannelId != null) {
             try {
-              lastChannel = channelProvider.channels.firstWhere(
+              lastChannel = channelProvider.allChannels.firstWhere(
                 (c) => c.id == settingsProvider.lastChannelId,
               );
             } catch (_) {
               // 频道不存在，使用第一个频道
-              lastChannel = channelProvider.channels.isNotEmpty
-                  ? channelProvider.channels.first
+              lastChannel = channelProvider.allChannels.isNotEmpty
+                  ? channelProvider.allChannels.first
                   : null;
             }
           } else {
@@ -1000,22 +1000,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
             await playlistProvider.loadPlaylists();
             final updatedPlaylist = playlistProvider.activePlaylist;
 
-            if (updatedPlaylist?.epgUrl != null) {
+            if (updatedPlaylist?.epgUrl != null && updatedPlaylist!.epgUrl!.isNotEmpty) {
               ServiceLocator.log.d(
-                  'HomeScreen: 使用播放列表的 EPG URL 重新加载: ${updatedPlaylist!.epgUrl}',
+                  'HomeScreen: 使用播放列表的 EPG URL 重新加载: ${updatedPlaylist.epgUrl}',
                   tag: 'HomeScreen');
-              // Background loading - don't block UI
-              await epgProvider.loadEpg(
+              unawaited(epgProvider.loadEpg(
                 updatedPlaylist.epgUrl!,
                 fallbackUrl: settingsProvider.epgUrl,
                 silent: true,
-              );
-            } else if (settingsProvider.epgUrl != null) {
+              ));
+            } else if (settingsProvider.epgUrl != null && settingsProvider.epgUrl!.isNotEmpty) {
               ServiceLocator.log.d(
                   'HomeScreen: 使用设置中的兜底 EPG URL 重新加载: ${settingsProvider.epgUrl}',
                   tag: 'HomeScreen');
-              // Background loading - don't block UI
-              await epgProvider.loadEpg(settingsProvider.epgUrl!, silent: true);
+              unawaited(epgProvider.loadEpg(settingsProvider.epgUrl!, silent: true));
             }
           }
         }

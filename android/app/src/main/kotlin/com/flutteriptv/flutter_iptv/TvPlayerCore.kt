@@ -95,8 +95,8 @@ object TvPlayerCore {
      */
     val logoClient: OkHttpClient by lazy {
         playbackClient.newBuilder()
-            .connectTimeout(3, TimeUnit.SECONDS)
-            .readTimeout(4, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
             .build()
     }
 

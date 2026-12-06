@@ -9,6 +9,12 @@ class EpgProvider extends ChangeNotifier {
   bool _isLoading = false;
   String? _error;
   DateTime? _lastUpdate;
+  String? _loadedUrl;
+  String? _loadingUrl;
+  String? _pendingUrl;
+  String? _pendingFallbackUrl;
+  bool _pendingSilent = true;
+  bool _pendingForceRefresh = false;
 
   bool get isLoading => _isLoading;
   String? get error => _error;
@@ -36,16 +42,30 @@ class EpgProvider extends ChangeNotifier {
   }
 
   Future<bool> loadEpg(String url, {String? fallbackUrl, bool silent = true, bool forceRefresh = false}) async {
-    // Don't block if already loading
+    // Already loaded for the same URL and not forcing refresh
+    if (!forceRefresh && hasData && _loadedUrl == url && !_isLoading) {
+      return true;
+    }
+
+    // If already loading: skip duplicate same URL, otherwise queue the newer URL (e.g. playlist EPG overriding settings fallback)
     if (_isLoading) {
-      ServiceLocator.log.d('EPG: Already loading, skipping');
+      if (_loadingUrl == url && !forceRefresh) {
+        ServiceLocator.log.d('EPG: Already loading same URL, skipping');
+        return false;
+      }
+      _pendingUrl = url;
+      _pendingFallbackUrl = fallbackUrl;
+      _pendingSilent = silent;
+      _pendingForceRefresh = forceRefresh;
+      ServiceLocator.log.d('EPG: Queued EPG URL while current load finishes: $url');
       return false;
     }
 
     _isLoading = true;
+    _loadingUrl = url;
     _error = null;
     
-    // Only notify if not silent (user-initiated refresh)
+    // Only notify loading spinner if user-initiated
     if (!silent) {
       notifyListeners();
     }
@@ -55,18 +75,36 @@ class EpgProvider extends ChangeNotifier {
     try {
       // Try primary URL first
       ServiceLocator.log.d('EPG: Attempting to load from primary URL: $url');
-      success = await _epgService.loadFromUrl(url, forceRefresh: forceRefresh);
+      success = await _epgService.loadFromUrl(
+        url,
+        forceRefresh: forceRefresh,
+        onStaleDataLoaded: () {
+          _loadedUrl = url;
+          _lastUpdate = _epgService.lastUpdate;
+          notifyListeners();
+        },
+      );
       
       if (success) {
-        _lastUpdate = DateTime.now();
+        _loadedUrl = url;
+        _lastUpdate = _epgService.lastUpdate ?? DateTime.now();
         ServiceLocator.log.d('EPG: Successfully loaded from primary URL');
       } else if (fallbackUrl != null && fallbackUrl.isNotEmpty && fallbackUrl != url) {
         // If primary failed and fallback is available, try fallback
         ServiceLocator.log.d('EPG: Primary URL failed, trying fallback URL: $fallbackUrl');
-        success = await _epgService.loadFromUrl(fallbackUrl, forceRefresh: forceRefresh);
+        success = await _epgService.loadFromUrl(
+          fallbackUrl,
+          forceRefresh: forceRefresh,
+          onStaleDataLoaded: () {
+            _loadedUrl = fallbackUrl;
+            _lastUpdate = _epgService.lastUpdate;
+            notifyListeners();
+          },
+        );
         
         if (success) {
-          _lastUpdate = DateTime.now();
+          _loadedUrl = fallbackUrl;
+          _lastUpdate = _epgService.lastUpdate ?? DateTime.now();
           ServiceLocator.log.d('EPG: Successfully loaded from fallback URL');
         }
       }
@@ -80,9 +118,27 @@ class EpgProvider extends ChangeNotifier {
       success = false;
     } finally {
       _isLoading = false;
-      // Only notify if not silent (user-initiated refresh)
-      if (!silent) {
+      _loadingUrl = null;
+      // Always notify UI when EPG data becomes available so Home/Channels cards update immediately!
+      if (success || !silent) {
         notifyListeners();
+      }
+      // Run any queued EPG URL (e.g. playlist-specific EPG that arrived during startup)
+      final nextUrl = _pendingUrl;
+      if (nextUrl != null) {
+        final nextFallback = _pendingFallbackUrl;
+        final nextSilent = _pendingSilent;
+        final nextForce = _pendingForceRefresh;
+        _pendingUrl = null;
+        _pendingFallbackUrl = null;
+        if (nextForce || nextUrl != _loadedUrl) {
+          unawaited(loadEpg(
+            nextUrl,
+            fallbackUrl: nextFallback,
+            silent: nextSilent,
+            forceRefresh: nextForce,
+          ));
+        }
       }
     }
     
@@ -107,6 +163,7 @@ class EpgProvider extends ChangeNotifier {
   void clear() {
     _epgService.clear();
     _lastUpdate = null;
+    _loadedUrl = null;
     _error = null;
     notifyListeners();
   }

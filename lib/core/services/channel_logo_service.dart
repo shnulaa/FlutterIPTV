@@ -120,6 +120,14 @@ class ChannelLogoService {
     return normalized;
   }
 
+  /// Synchronous in-memory lookup from already-loaded logo cache (zero DB I/O)
+  String? findCachedLogoUrl(String channelName) {
+    if (!_isInitialized || _logoCache.isEmpty || channelName.isEmpty) {
+      return null;
+    }
+    return _logoCache[_normalizeChannelName(channelName)];
+  }
+
   /// Find logo URL for a channel name with fuzzy matching
   Future<String?> findLogoUrl(String channelName) async {
     if (!_isInitialized) {

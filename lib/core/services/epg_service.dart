@@ -305,16 +305,29 @@ class EpgService {
     }
   }
 
-  /// 从 URL 加载 EPG 数据（优先读取 6 小时内的本地磁盘缓存，减少电视端开机网络与 CPU 开销）
-  Future<bool> loadFromUrl(String url, {bool forceRefresh = false}) async {
+  /// 从 URL 加载 EPG 数据（优先读取 6 小时内的本地磁盘缓存；6~24 小时旧缓存先秒出显示再后台静默刷新）
+  Future<bool> loadFromUrl(
+    String url, {
+    bool forceRefresh = false,
+    VoidCallback? onStaleDataLoaded,
+  }) async {
     if (_isLoading) return false;
     _isLoading = true;
+    bool hasStaleCache = false;
 
     try {
       if (!forceRefresh) {
         final cacheHit = await _tryLoadDiskCache(url, maxAge: _cacheFreshTtl);
         if (cacheHit) {
           return true;
+        }
+        // Stale-while-revalidate: 6h~24h cache still holds +36h programs; display immediately while refreshing
+        hasStaleCache =
+            await _tryLoadDiskCache(url, maxAge: _cacheStaleFallbackTtl);
+        if (hasStaleCache) {
+          ServiceLocator.log.i(
+              'EPG: Showing cached data (<24h) immediately while refreshing in background');
+          onStaleDataLoaded?.call();
         }
       }
 
@@ -331,16 +344,12 @@ class EpgService {
 
       if (response.statusCode != 200) {
         ServiceLocator.log.d('EPG: HTTP error ${response.statusCode}');
-        if (!forceRefresh) {
-          return await _tryLoadDiskCache(url, maxAge: _cacheStaleFallbackTtl);
-        }
-        return false;
+        return hasStaleCache;
       }
 
       // 在后台 isolate 中解析 XML 并按时间窗口裁剪（仅保留 -2h ~ +36h 节目，大幅降低内存占用）
       final computeData = {
         'bytes': response.bodyBytes,
-        'isGzip': url.toLowerCase().endsWith('.gz'),
       };
 
       final result = await compute(_parseXmlTvInBackground, computeData);
@@ -350,16 +359,10 @@ class EpgService {
         unawaited(_saveDiskCache(url, result));
         return true;
       }
-      if (!forceRefresh) {
-        return await _tryLoadDiskCache(url, maxAge: _cacheStaleFallbackTtl);
-      }
-      return false;
+      return hasStaleCache;
     } catch (e) {
       ServiceLocator.log.d('EPG: Error loading: $e');
-      if (!forceRefresh) {
-        return await _tryLoadDiskCache(url, maxAge: _cacheStaleFallbackTtl);
-      }
-      return false;
+      return hasStaleCache;
     } finally {
       _isLoading = false;
     }
@@ -441,103 +444,320 @@ class EpgService {
     }
   }
 
-  /// 在后台 isolate 中解析 XML
+  /// 在后台 isolate 中快速单遍流式解析 XMLTV（避免 6MB XML 构建完整 DOM 树导致老电视卡顿 15-40 秒）
   static Map<String, dynamic>? _parseXmlTvInBackground(
       Map<String, dynamic> data) {
     try {
       final bytes = data['bytes'] as List<int>;
-      final isGzipHint = data['isGzip'] as bool;
       final hasGzipMagic =
           bytes.length >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b;
 
       String content;
-      if (isGzipHint || hasGzipMagic) {
+      if (hasGzipMagic) {
         final decompressed = GZipCodec().decode(bytes);
         content = _decodeContentStatic(decompressed);
       } else {
         content = _decodeContentStatic(bytes);
       }
 
-      final document = XmlDocument.parse(content);
-      final tv = document.findElements('tv').firstOrNull;
-      if (tv == null) return null;
-
       final now = DateTime.now();
       final windowStart = now.subtract(const Duration(hours: 2));
       final windowEnd = now.add(const Duration(hours: 36));
 
-      final programs = <String, List<EpgProgram>>{};
-      final channelNames = <String, String>{};
-      final nameIndex = <String, String>{};
+      final fastResult = _parseXmlTvFast(content, windowStart, windowEnd);
+      if (fastResult != null) {
+        return fastResult;
+      }
 
-      // 解析频道
-      for (final channel in tv.findElements('channel')) {
-        final id = channel.getAttribute('id');
-        if (id == null) continue;
+      // 兜底：若遇到极端非标准 XML 结构，再回退到 XmlDocument 解析
+      return _parseXmlTvDomFallback(content, windowStart, windowEnd);
+    } catch (e) {
+      return null;
+    }
+  }
 
-        // 支持两种格式：
-        // 1. <channel id="11"><display-name>CCTV1</display-name></channel>
-        // 2. <channel id="11" display-name="CCTV1"></channel>
-        var displayName =
-            channel.findElements('display-name').firstOrNull?.innerText;
-        displayName ??= channel.getAttribute('display-name');
+  /// 零 DOM 分配的单遍线性 XMLTV 解析器：先判断节目时间窗口，跳过 80%+ 过期/远期节目
+  static Map<String, dynamic>? _parseXmlTvFast(
+    String content,
+    DateTime windowStart,
+    DateTime windowEnd,
+  ) {
+    final programs = <String, List<EpgProgram>>{};
+    final channelNames = <String, String>{};
+    final nameIndex = <String, String>{};
 
-        if (displayName != null) {
-          channelNames[id] = displayName;
-          nameIndex[_normalizeNameStatic(displayName)] = id;
-          nameIndex[_normalizeNameStatic(id)] = id;
+    final len = content.length;
+    int pos = 0;
+
+    while (pos < len) {
+      final lt = content.indexOf('<', pos);
+      if (lt < 0 || lt + 8 >= len) break;
+
+      final nextChar = content.codeUnitAt(lt + 1);
+
+      // <channel ...>
+      if (nextChar == 0x63 /* 'c' */ &&
+          content.startsWith('<channel', lt) &&
+          _isTagDelimiter(content, lt + 8)) {
+        final openEnd = content.indexOf('>', lt + 8);
+        if (openEnd < 0) break;
+
+        final isSelfClosing = content.codeUnitAt(openEnd - 1) == 0x2F /* '/' */;
+        final attrs = content.substring(lt + 8, isSelfClosing ? openEnd - 1 : openEnd);
+        final id = _extractXmlAttr(attrs, 'id');
+
+        int nextPos = openEnd + 1;
+        String? displayName;
+        if (!isSelfClosing) {
+          final closeIdx = content.indexOf('</channel>', openEnd + 1);
+          if (closeIdx < 0) break;
+          if (id != null && id.isNotEmpty) {
+            displayName = _extractChildTagText(content, openEnd + 1, closeIdx, 'display-name');
+          }
+          nextPos = closeIdx + 10;
+        }
+        if (id != null && id.isNotEmpty) {
+          displayName ??= _extractXmlAttr(attrs, 'display-name');
+          if (displayName != null && displayName.isNotEmpty) {
+            channelNames[id] = displayName;
+            nameIndex[_normalizeNameStatic(displayName)] = id;
+            nameIndex[_normalizeNameStatic(id)] = id;
+          }
+        }
+        pos = nextPos;
+        continue;
+      }
+
+      // <programme ...> or <program ...>
+      if (nextChar == 0x70 /* 'p' */) {
+        int tagNameLen = 0;
+        String closeTag = '';
+        if (content.startsWith('<programme', lt) && _isTagDelimiter(content, lt + 10)) {
+          tagNameLen = 10;
+          closeTag = '</programme>';
+        } else if (content.startsWith('<program', lt) && _isTagDelimiter(content, lt + 8)) {
+          tagNameLen = 8;
+          closeTag = '</program>';
+        }
+
+        if (tagNameLen > 0) {
+          final openEnd = content.indexOf('>', lt + tagNameLen);
+          if (openEnd < 0) break;
+
+          final isSelfClosing = content.codeUnitAt(openEnd - 1) == 0x2F /* '/' */;
+          final closeIdx = isSelfClosing ? openEnd : content.indexOf(closeTag, openEnd + 1);
+          if (closeIdx < 0) break;
+          final nextPos = isSelfClosing ? openEnd + 1 : closeIdx + closeTag.length;
+
+          // 先解析 start / stop，不在 -2h ~ +36h 窗口内直接跳过，零对象分配
+          final attrs = content.substring(lt + tagNameLen, isSelfClosing ? openEnd - 1 : openEnd);
+          final startStr = _extractXmlAttr(attrs, 'start');
+          final stopStr = _extractXmlAttr(attrs, 'stop');
+          if (startStr != null && stopStr != null) {
+            final start = _parseDateTimeStatic(startStr);
+            final end = _parseDateTimeStatic(stopStr);
+            if (start != null &&
+                end != null &&
+                !end.isBefore(windowStart) &&
+                !start.isAfter(windowEnd)) {
+              final channelId = _extractXmlAttr(attrs, 'channel');
+              if (channelId != null && channelId.isNotEmpty) {
+                final title = isSelfClosing
+                    ? ''
+                    : (_extractChildTagText(content, openEnd + 1, closeIdx, 'title') ?? '');
+                final desc = isSelfClosing
+                    ? null
+                    : _extractChildTagText(content, openEnd + 1, closeIdx, 'desc');
+                final category = isSelfClosing
+                    ? null
+                    : _extractChildTagText(content, openEnd + 1, closeIdx, 'category');
+
+                programs.putIfAbsent(channelId, () => []).add(
+                  EpgProgram(
+                    channelId: channelId,
+                    title: title,
+                    description: desc,
+                    start: start,
+                    end: end,
+                    category: category,
+                  ),
+                );
+              }
+            }
+          }
+          pos = nextPos;
+          continue;
         }
       }
 
-      // 解析节目 (支持 programme 和 program 两种标签)
-      final programmes = tv.findElements('programme').toList();
-      programmes.addAll(tv.findElements('program'));
+      pos = lt + 1;
+    }
 
-      for (final programme in programmes) {
-        final channelId = programme.getAttribute('channel');
-        final startStr = programme.getAttribute('start');
-        final stopStr = programme.getAttribute('stop');
+    if (programs.isEmpty && channelNames.isEmpty) {
+      return null;
+    }
 
-        if (channelId == null || startStr == null || stopStr == null) continue;
+    for (final programList in programs.values) {
+      programList.sort((a, b) => a.start.compareTo(b.start));
+    }
 
-        final start = _parseDateTimeStatic(startStr);
-        final end = _parseDateTimeStatic(stopStr);
-        if (start == null || end == null) continue;
+    return {
+      'programs': programs,
+      'channelNames': channelNames,
+      'nameIndex': nameIndex,
+    };
+  }
 
-        // 仅保留当前时间 -2h ~ +36h 内的节目，大幅减少低内存电视的堆占用
-        if (end.isBefore(windowStart) || start.isAfter(windowEnd)) continue;
+  static bool _isTagDelimiter(String s, int idx) {
+    if (idx >= s.length) return false;
+    final c = s.codeUnitAt(idx);
+    return c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D || c == 0x3E || c == 0x2F;
+  }
 
-        final title =
-            programme.findElements('title').firstOrNull?.innerText ?? '';
-        final desc = programme.findElements('desc').firstOrNull?.innerText;
-        final category =
-            programme.findElements('category').firstOrNull?.innerText;
+  static String? _extractXmlAttr(String attrs, String name) {
+    final nameLen = name.length;
+    int searchFrom = 0;
+    while (searchFrom < attrs.length) {
+      final idx = attrs.indexOf(name, searchFrom);
+      if (idx < 0) return null;
+      // Ensure attribute boundary (preceded by whitespace or start)
+      if (idx > 0) {
+        final prev = attrs.codeUnitAt(idx - 1);
+        if (prev != 0x20 && prev != 0x09 && prev != 0x0A && prev != 0x0D) {
+          searchFrom = idx + nameLen;
+          continue;
+        }
+      }
+      int eq = idx + nameLen;
+      while (eq < attrs.length && attrs.codeUnitAt(eq) == 0x20) {
+        eq++;
+      }
+      if (eq >= attrs.length || attrs.codeUnitAt(eq) != 0x3D /* '=' */) {
+        searchFrom = idx + nameLen;
+        continue;
+      }
+      eq++;
+      while (eq < attrs.length && attrs.codeUnitAt(eq) == 0x20) {
+        eq++;
+      }
+      if (eq >= attrs.length) return null;
+      final quote = attrs.codeUnitAt(eq);
+      if (quote != 0x22 /* '"' */ && quote != 0x27 /* "'" */) {
+        searchFrom = eq;
+        continue;
+      }
+      final valStart = eq + 1;
+      final valEnd = attrs.indexOf(quote == 0x22 ? '"' : "'", valStart);
+      if (valEnd < 0) return null;
+      return _unescapeXml(attrs.substring(valStart, valEnd));
+    }
+    return null;
+  }
 
-        final program = EpgProgram(
+  static String? _extractChildTagText(String content, int from, int to, String tagName) {
+    final openNeedle = '<$tagName';
+    final openIdx = content.indexOf(openNeedle, from);
+    if (openIdx < 0 || openIdx >= to) return null;
+    if (!_isTagDelimiter(content, openIdx + openNeedle.length)) return null;
+    final tagEnd = content.indexOf('>', openIdx + openNeedle.length);
+    if (tagEnd < 0 || tagEnd >= to) return null;
+    if (content.codeUnitAt(tagEnd - 1) == 0x2F /* '/' */) return '';
+    final closeNeedle = '</$tagName>';
+    final closeIdx = content.indexOf(closeNeedle, tagEnd + 1);
+    if (closeIdx < 0 || closeIdx > to) return null;
+    var raw = content.substring(tagEnd + 1, closeIdx);
+    if (raw.startsWith('<![CDATA[') && raw.endsWith(']]>')) {
+      return raw.substring(9, raw.length - 3);
+    }
+    return _unescapeXml(raw);
+  }
+
+  static String _unescapeXml(String input) {
+    if (!input.contains('&')) return input;
+    var out = input
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&apos;', "'");
+    if (out.contains('&#')) {
+      out = out.replaceAllMapped(RegExp(r'&#(x?[0-9a-fA-F]+);'), (m) {
+        final code = m.group(1)!;
+        final value = code.startsWith('x') || code.startsWith('X')
+            ? int.tryParse(code.substring(1), radix: 16)
+            : int.tryParse(code);
+        return value != null ? String.fromCharCode(value) : m.group(0)!;
+      });
+    }
+    return out;
+  }
+
+  static Map<String, dynamic>? _parseXmlTvDomFallback(
+    String content,
+    DateTime windowStart,
+    DateTime windowEnd,
+  ) {
+    final document = XmlDocument.parse(content);
+    final tv = document.findElements('tv').firstOrNull;
+    if (tv == null) return null;
+
+    final programs = <String, List<EpgProgram>>{};
+    final channelNames = <String, String>{};
+    final nameIndex = <String, String>{};
+
+    for (final channel in tv.findElements('channel')) {
+      final id = channel.getAttribute('id');
+      if (id == null) continue;
+      var displayName =
+          channel.findElements('display-name').firstOrNull?.innerText;
+      displayName ??= channel.getAttribute('display-name');
+      if (displayName != null) {
+        channelNames[id] = displayName;
+        nameIndex[_normalizeNameStatic(displayName)] = id;
+        nameIndex[_normalizeNameStatic(id)] = id;
+      }
+    }
+
+    final programmes = tv.findElements('programme').toList();
+    programmes.addAll(tv.findElements('program'));
+    for (final programme in programmes) {
+      final channelId = programme.getAttribute('channel');
+      final startStr = programme.getAttribute('start');
+      final stopStr = programme.getAttribute('stop');
+      if (channelId == null || startStr == null || stopStr == null) continue;
+
+      final start = _parseDateTimeStatic(startStr);
+      final end = _parseDateTimeStatic(stopStr);
+      if (start == null || end == null) continue;
+      if (end.isBefore(windowStart) || start.isAfter(windowEnd)) continue;
+
+      final title =
+          programme.findElements('title').firstOrNull?.innerText ?? '';
+      final desc = programme.findElements('desc').firstOrNull?.innerText;
+      final category =
+          programme.findElements('category').firstOrNull?.innerText;
+
+      programs.putIfAbsent(channelId, () => []).add(
+        EpgProgram(
           channelId: channelId,
           title: title,
           description: desc,
           start: start,
           end: end,
           category: category,
-        );
-
-        programs.putIfAbsent(channelId, () => []).add(program);
-      }
-
-      // 按开始时间排序
-      for (final programList in programs.values) {
-        programList.sort((a, b) => a.start.compareTo(b.start));
-      }
-
-      return {
-        'programs': programs,
-        'channelNames': channelNames,
-        'nameIndex': nameIndex,
-      };
-    } catch (e) {
-      return null;
+        ),
+      );
     }
+
+    for (final programList in programs.values) {
+      programList.sort((a, b) => a.start.compareTo(b.start));
+    }
+
+    return {
+      'programs': programs,
+      'channelNames': channelNames,
+      'nameIndex': nameIndex,
+    };
   }
 
   /// 规范化频道名称（静态版本，用于 isolate）
@@ -589,76 +809,44 @@ class EpgService {
   }
 
   static DateTime? _parseDateTimeStatic(String str) {
+    // Fast path without RegExp allocation (handles "20261130000700 +0800" and "20261130000700")
+    final s = str.trim();
+    if (s.length < 14) return null;
     try {
-      final match = RegExp(r'(\d{14})').firstMatch(str);
-      if (match == null) return null;
+      final year = int.parse(s.substring(0, 4));
+      final month = int.parse(s.substring(4, 6));
+      final day = int.parse(s.substring(6, 8));
+      final hour = int.parse(s.substring(8, 10));
+      final minute = int.parse(s.substring(10, 12));
+      final second = int.parse(s.substring(12, 14));
 
-      final dateStr = match.group(1)!;
-      return DateTime(
-        int.parse(dateStr.substring(0, 4)),
-        int.parse(dateStr.substring(4, 6)),
-        int.parse(dateStr.substring(6, 8)),
-        int.parse(dateStr.substring(8, 10)),
-        int.parse(dateStr.substring(10, 12)),
-        int.parse(dateStr.substring(12, 14)),
-      );
-    } catch (e) {
+      // Check optional timezone offset like "+0800" or "-0500"
+      if (s.length >= 19) {
+        final rest = s.substring(14).trim();
+        if (rest.length >= 5 && (rest[0] == '+' || rest[0] == '-')) {
+          final sign = rest[0] == '+' ? 1 : -1;
+          final tzH = int.tryParse(rest.substring(1, 3));
+          final tzM = int.tryParse(rest.substring(3, 5));
+          if (tzH != null && tzM != null) {
+            final utc = DateTime.utc(year, month, day, hour, minute, second)
+                .subtract(Duration(hours: sign * tzH, minutes: sign * tzM));
+            return utc.toLocal();
+          }
+        }
+      }
+      return DateTime(year, month, day, hour, minute, second);
+    } catch (_) {
       return null;
     }
   }
 
-  /// 智能解码内容，支持 UTF-8 和 GBK (Static version for isolate)
+  /// 快速解码 XML 内容：优先单次 UTF-8 严格解码，修复旧代码 `!content.contains('')` 永远为 false 导致 3 倍内存解码的 Bug
   static String _decodeContentStatic(List<int> bytes) {
-    // 先尝试 UTF-8
     try {
-      final content = utf8.decode(bytes);
-      // 检查是否有乱码（常见的 UTF-8 解码 GBK 的特征）
-      if (!content.contains('') && !_hasGarbledChineseStatic(content)) {
-        return content;
-      }
-    } catch (_) {}
-
-    // 尝试 Latin1 (ISO-8859-1) 作为 GBK 的替代
-    // 因为 Dart 没有内置 GBK 支持，我们用 Latin1 读取原始字节
-    try {
-      final latin1Content = latin1.decode(bytes);
-      // 检查 XML 声明中的编码
-      if (latin1Content.contains('encoding="gb2312"') ||
-          latin1Content.contains('encoding="gbk"') ||
-          latin1Content.contains('encoding="GB2312"') ||
-          latin1Content.contains('encoding="GBK"')) {
-        // 需要 GBK 解码，但 Dart 不支持，尝试用 UTF-8 with allowMalformed
-        return utf8.decode(bytes, allowMalformed: true);
-      }
-    } catch (_) {}
-
-    // 最后用 UTF-8 with allowMalformed
-    return utf8.decode(bytes, allowMalformed: true);
-  }
-
-  static bool _hasGarbledChineseStatic(String content) {
-    // 检查是否有常见的乱码模式
-    final garbledPatterns = [
-      'å',
-      'ä',
-      'ã',
-      'æ',
-      'ç',
-      'è',
-      'é',
-      'ê',
-      'ë',
-      'ì',
-      'í',
-      'î',
-      'ï'
-    ];
-    int count = 0;
-    for (final pattern in garbledPatterns) {
-      if (content.contains(pattern)) count++;
+      return utf8.decode(bytes);
+    } catch (_) {
+      return utf8.decode(bytes, allowMalformed: true);
     }
-    // 如果有多个这样的字符，可能是乱码
-    return count > 3;
   }
 
   void clear() {
