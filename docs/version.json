@@ -1,23 +1,23 @@
 {
-  "version": "1.5.30",
-  "build": 190,
+  "version": "1.5.31",
+  "build": 191,
   "releaseDate": "2026-12-06",
   "assets": {
-    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.30/flutteriptv-Windows-x64-Setup.exe",
+    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.31/flutteriptv-Windows-x64-Setup.exe",
     "android_mobile": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.30/flutteriptv-Android-Mobile-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.30/flutteriptv-Android-Mobile-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.30/flutteriptv-Android-Mobile-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.31/flutteriptv-Android-Mobile-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.31/flutteriptv-Android-Mobile-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.31/flutteriptv-Android-Mobile-x86_64.apk"
     },
     "android_tv": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.30/flutteriptv-AndroidTV-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.30/flutteriptv-AndroidTV-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.30/flutteriptv-AndroidTV-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.31/flutteriptv-AndroidTV-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.31/flutteriptv-AndroidTV-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.31/flutteriptv-AndroidTV-x86_64.apk"
     }
   },
   "changelog": {
-    "zh": "- 优化：全面重构 DLNA 投屏服务端，Android 补齐 Wi-Fi MulticastLock 组播锁与完整 6 组 UPnP/SSDP 发现响应，显著提升主流手机 App 搜设备成功率与速度\n- 修复：修复 DLNA 投屏暂停后点继续无响应、暂停位置归零、带毫秒 Seek 失败、切集误杀新会话及 TV 返回退出后无法重投同一视频等问题\n- 优化：DLNA 补全静音控制、GetCurrentTransportActions、HLS/TS/DASH 协议声明与动态 IP 刷新，修复 GENA 事件订阅 Socket 泄漏及非投屏看直播时的每秒轮询开销\n- 优化：EPG 升级为零 DOM 单遍流式解析 + 24 小时旧缓存秒出与后台静默刷新；分屏选台页修复首屏台标竞态、接入本地 WebP 台标瞬时兜底并升级卡片与收藏分类体验\n- 修复：修复 v1.5.29 Android Kotlin 编译因 KDoc 注释含嵌套 /* 符号导致的构建失败",
-    "en": "- Improve: Overhaul DLNA DMR server with Android Wi-Fi MulticastLock, full 6-target UPnP/SSDP discovery & ST matching, Windows port-1900 reuse fix, and automatic LAN IP/boot retry\n- Fix: Fix DLNA resume after pause, pause position overwrite, millisecond Seek parsing, rapid episode-switch close race, and inability to recast the same URL after exiting on TV\n- Improve: Add SetMute, GetCurrentTransportActions, full HLS/TS/DASH sink protocols, shared GENA HttpClient (fixes socket leak) with renewal & incrementing SEQ, and skip 1s DLNA polling during normal IPTV playback\n- Improve: Include v1.5.29 fast zero-DOM EPG parser/stale-while-revalidate cache and multi-screen selector instant local WebP logos & UI upgrades\n- Fix: Fix Kotlin nested block-comment syntax error in MultiScreenPlayerFragment.kt from v1.5.29"
+    "zh": "- 修复：修复部分 Android TV 盒子因缺少 Google Trust Services / Let's Encrypt 新根证书导致 Cloudflare 等 HTTPS EPG 源握手失败的问题\n- 修复：修复开机后台拉取 EPG 期间在设置页开启或保存 EPG 链接误报“加载失败”的竞态问题，保存新链接时立即中断旧请求并等待真实加载结果\n- 优化：EPG 下载改用标准浏览器 UA + 45 秒流读取超时 + 偶发网络断流自动重试 1 次，并支持双层 gzip / .zip 压缩包与 12 位时间戳\n- 优化：EPG 加载失败时在设置页直接提示具体失败原因（HTTP 状态码/超时/证书/格式错误），未加载出数据时点保存同链接支持直接重试",
+    "en": "- Fix: Add relaxed TLS fallback for public EPG downloads so older/non-GMS Android TV boxes without Google Trust Services WE1 / ISRG Root X1 CA certs can load Cloudflare HTTPS EPG feeds\n- Fix: Fix EpgProvider concurrent load race where enabling or saving EPG URL in Settings immediately returned false while background startup EPG was still in flight\n- Improve: Switch EPG downloader to HttpClient with browser UA, 45s stream timeout, automatic 1-time transient network retry, custom-UA fallback on 403/406, and gzip/double-gzip/zip + 12-digit timestamp support\n- Improve: Surface exact EPG failure details in Settings toast and allow retrying the same EPG URL on Save when no EPG data is loaded"
   },
   "minVersion": "1.0.0"
 }
