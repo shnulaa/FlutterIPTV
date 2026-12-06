@@ -139,30 +139,40 @@ jobs:
           retention-days: 5
 
   # ============================================
-  # Build All Android APKs (Mobile + TV)
+  # Build Android Mobile APKs
   # ============================================
-  build-android:
-    name: Build Android
+  build-android-mobile:
+    name: Build Android Mobile
     runs-on: ubuntu-latest
-    
+    timeout-minutes: 45
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-      
+
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
           cache: 'gradle'
-      
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: 'stable'
           cache: true
-      
+
+      - name: Configure Gradle for CI
+        run: |
+          mkdir -p ~/.gradle
+          cat > ~/.gradle/gradle.properties << 'EOF'
+          org.gradle.daemon=false
+          org.gradle.workers.max=2
+          org.gradle.vfs.watch=false
+          EOF
+
       - name: Setup Android Signing
         run: |
           echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > android/app/release-key.jks
@@ -172,31 +182,85 @@ jobs:
           keyAlias=${{ secrets.KEY_ALIAS }}
           storeFile=release-key.jks
           EOF
-      
+
       - name: Get dependencies
         run: flutter pub get
-      
+
       - name: Build Mobile APKs
         run: |
-          flutter clean
           flutter build apk --release --split-per-abi
           mkdir -p dist
           cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk dist/flutteriptv-Android-Mobile-arm64-v8a.apk
           cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk dist/flutteriptv-Android-Mobile-armeabi-v7a.apk
           cp build/app/outputs/flutter-apk/app-x86_64-release.apk dist/flutteriptv-Android-Mobile-x86_64.apk
-      
+
+      - name: Upload Mobile Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-mobile-release
+          path: dist/
+          retention-days: 5
+
+  # ============================================
+  # Build Android TV APKs
+  # ============================================
+  build-android-tv:
+    name: Build Android TV
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: 'stable'
+          cache: true
+
+      - name: Configure Gradle for CI
+        run: |
+          mkdir -p ~/.gradle
+          cat > ~/.gradle/gradle.properties << 'EOF'
+          org.gradle.daemon=false
+          org.gradle.workers.max=2
+          org.gradle.vfs.watch=false
+          EOF
+
+      - name: Setup Android Signing
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > android/app/release-key.jks
+          cat > android/key.properties << EOF
+          storePassword=${{ secrets.KEYSTORE_PASSWORD }}
+          keyPassword=${{ secrets.KEY_PASSWORD }}
+          keyAlias=${{ secrets.KEY_ALIAS }}
+          storeFile=release-key.jks
+          EOF
+
+      - name: Get dependencies
+        run: flutter pub get
+
       - name: Build TV APKs
         run: |
-          flutter clean
           flutter build apk --release --dart-define=IS_TV=true --split-per-abi
+          mkdir -p dist
           cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk dist/flutteriptv-AndroidTV-arm64-v8a.apk
           cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk dist/flutteriptv-AndroidTV-armeabi-v7a.apk
           cp build/app/outputs/flutter-apk/app-x86_64-release.apk dist/flutteriptv-AndroidTV-x86_64.apk
-      
-      - name: Upload Android Artifacts
+
+      - name: Upload TV Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: android-release
+          name: android-tv-release
           path: dist/
           retention-days: 5
 
@@ -205,7 +269,7 @@ jobs:
   # ============================================
   create-release:
     name: Create Release
-    needs: [build-windows, build-android]
+    needs: [build-windows, build-android-mobile, build-android-tv]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -350,12 +414,12 @@ jobs:
           files: |
             release-assets/windows-release/flutteriptv-Windows-x64-Setup.exe
             release-assets/windows-release/flutteriptv-Windows-x64-Portable.zip
-            release-assets/android-release/flutteriptv-Android-Mobile-arm64-v8a.apk
-            release-assets/android-release/flutteriptv-Android-Mobile-armeabi-v7a.apk
-            release-assets/android-release/flutteriptv-Android-Mobile-x86_64.apk
-            release-assets/android-release/flutteriptv-AndroidTV-arm64-v8a.apk
-            release-assets/android-release/flutteriptv-AndroidTV-armeabi-v7a.apk
-            release-assets/android-release/flutteriptv-AndroidTV-x86_64.apk
+            release-assets/android-mobile-release/flutteriptv-Android-Mobile-arm64-v8a.apk
+            release-assets/android-mobile-release/flutteriptv-Android-Mobile-armeabi-v7a.apk
+            release-assets/android-mobile-release/flutteriptv-Android-Mobile-x86_64.apk
+            release-assets/android-tv-release/flutteriptv-AndroidTV-arm64-v8a.apk
+            release-assets/android-tv-release/flutteriptv-AndroidTV-armeabi-v7a.apk
+            release-assets/android-tv-release/flutteriptv-AndroidTV-x86_64.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
