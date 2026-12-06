@@ -1,23 +1,23 @@
 {
-  "version": "1.5.27",
-  "build": 187,
+  "version": "1.5.28",
+  "build": 188,
   "releaseDate": "2026-12-06",
   "assets": {
-    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.27/flutteriptv-Windows-x64-Setup.exe",
+    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.28/flutteriptv-Windows-x64-Setup.exe",
     "android_mobile": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.27/flutteriptv-Android-Mobile-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.27/flutteriptv-Android-Mobile-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.27/flutteriptv-Android-Mobile-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.28/flutteriptv-Android-Mobile-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.28/flutteriptv-Android-Mobile-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.28/flutteriptv-Android-Mobile-x86_64.apk"
     },
     "android_tv": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.27/flutteriptv-AndroidTV-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.27/flutteriptv-AndroidTV-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.27/flutteriptv-AndroidTV-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.28/flutteriptv-AndroidTV-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.28/flutteriptv-AndroidTV-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.28/flutteriptv-AndroidTV-x86_64.apk"
     }
   },
   "changelog": {
-    "zh": "- 修复：解决 Android TV 端 ExoPlayer 无法播放无 .m3u8/.mpd 后缀的 HLS/DASH 直播流（3003 错误），新增响应头 Content-Type 识别、#EXTM3U/<MPD 包头嗅探及 3003 HLS 兜底重试并缓存 MIME 类型\n- 优化：为 TV 端播放器增加缓冲字节上限，防止 4K 50fps 等高码率直播流在电视端触发堆内存溢出\n- 修复：修复 Android TV 退出播放页时 wakelock_plus 抛出 PlatformException 的问题，统一由 Android 原生 FLAG_KEEP_SCREEN_ON 控制屏幕常亮",
-    "en": "- Fix: Resolve Android TV ExoPlayer 3003 playback failures on extensionless HLS/DASH streams via Content-Type detection, #EXTM3U/<MPD body sniffing, MIME caching, and 3003 HLS fallback retry\n- Improve: Add sample buffer byte caps to Android TV LoadControl to prevent OOM on high-bitrate 4K 50fps live streams\n- Fix: Resolve wakelock_plus PlatformException on Android TV player exit by using native FLAG_KEEP_SCREEN_ON for all Android devices"
+    "zh": "- 优化：TV 端冷启动提速约 2 秒，跳过 Android TV 无用的 media_kit 初始化并消除重复初始化，大幅降低开机内存占用\n- 优化：优化台标 HTTP 连接池与 TV 并发上限、修复 Connection: close 复用失效问题并加入 GPU 纹理降采样；原生日志默认关闭时零跨通道开销\n- 优化：EPG 新增本地 gzip 缓存（6 小时直读 + 24 小时离线兜底）与时间窗口裁剪；重构 TVFocusable 消除焦点移动逐帧重建卡顿\n- 新增：TV 原生播放器新增连按切台防抖、遥控器 0-9 数字键直达换台、左侧分类置顶“我的收藏”分组\n- 新增：TV 原生播放器新增右侧快捷设置菜单（右键 / 菜单键呼出），支持可视化选源列表、画面比例（适应/填充/拉伸）、多音轨切换、字幕开关、解码模式热切换及一键分屏",
+    "en": "- Improve: Speed up Android TV cold startup by ~2s, skip unused media_kit initialization on TV, and deduplicate startup initialization\n- Improve: Tune channel logo connection pool & TV concurrency, restore Keep-Alive reuse, add GPU texture downsampling, and gate NativeLogger bridge by log level\n- Improve: Add local gzip EPG cache (6h TTL + 24h offline fallback) with time-window pruning, and refactor TVFocusable with AnimatedScale + RepaintBoundary\n- New: Add 280ms channel-zapping debounce, remote 0-9 number-key direct channel jump, and pinned Favorites category in native TV player\n- New: Add native TV Quick Settings menu (Right/Menu key) for visual source selection, aspect ratio (Fit/Zoom/Stretch), audio track & subtitle switching, live decoding mode toggle, and multi-screen entry"
   },
   "minVersion": "1.0.0"
 }
