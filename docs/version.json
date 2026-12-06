@@ -1,23 +1,23 @@
 {
-  "version": "1.5.29",
-  "build": 189,
+  "version": "1.5.30",
+  "build": 190,
   "releaseDate": "2026-12-06",
   "assets": {
-    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.29/flutteriptv-Windows-x64-Setup.exe",
+    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.30/flutteriptv-Windows-x64-Setup.exe",
     "android_mobile": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.29/flutteriptv-Android-Mobile-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.29/flutteriptv-Android-Mobile-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.29/flutteriptv-Android-Mobile-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.30/flutteriptv-Android-Mobile-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.30/flutteriptv-Android-Mobile-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.30/flutteriptv-Android-Mobile-x86_64.apk"
     },
     "android_tv": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.29/flutteriptv-AndroidTV-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.29/flutteriptv-AndroidTV-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.29/flutteriptv-AndroidTV-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.30/flutteriptv-AndroidTV-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.30/flutteriptv-AndroidTV-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.30/flutteriptv-AndroidTV-x86_64.apk"
     }
   },
   "changelog": {
-    "zh": "- 优化：重构 EPG 为零 DOM 单遍流式 XMLTV 解析器，修复重复三遍解码大文件问题并按时间窗口即时跳过过期节目，大幅缩短加载耗时\n- 优化：EPG 支持 6~24 小时旧缓存秒出并后台静默刷新，修复静默加载不刷新 UI、启动阻塞及原生播放器首次查空被节流 30 秒问题\n- 修复：修复 TV 分屏频道选择页预加载与绑定竞态导致首屏台标不显示的问题，并将失败 URL 永久拉黑改为 5 分钟冷却\n- 优化：TV 分屏选台页接入 APK 内置本地 WebP 台标独立线程池瞬时兜底，先秒出本地台标再并发拉取远程台标平滑升级\n- 优化：升级分屏选台页卡片样式（中性浅底清晰展示深浅色透明台标）、新增“我的收藏”置顶分类、右键直达频道网、快翻 3 行与在播屏号角标",
-    "en": "- Improve: Replace full XML DOM parsing with a zero-DOM single-pass XMLTV parser, fix 3x decode bug, and prune out-of-window programmes early for much faster EPG loading\n- Improve: Add stale-while-revalidate (<24h instant cache display + background refresh), notify UI after silent EPG load, unblock Home startup/autoPlay, and auto-retry empty startup EPG in native TV player\n- Fix: Resolve preload-vs-bind race in TV multi-screen channel selector that left visible logos blank, and replace permanent logo URL blacklist with a 5-minute cooldown\n- Improve: Pass built-in APK WebP fallback logos to native multi-screen selector on a dedicated asset pool for instant rendering while remote M3U logos load in parallel\n- Improve: Upgrade multi-screen selector cards with neutral logo backdrop, pinned Favorites category, DPAD-Right auto-select, 3-row fast paging, and playing screen badges"
+    "zh": "- 优化：全面重构 DLNA 投屏服务端，Android 补齐 Wi-Fi MulticastLock 组播锁与完整 6 组 UPnP/SSDP 发现响应，显著提升主流手机 App 搜设备成功率与速度\n- 修复：修复 DLNA 投屏暂停后点继续无响应、暂停位置归零、带毫秒 Seek 失败、切集误杀新会话及 TV 返回退出后无法重投同一视频等问题\n- 优化：DLNA 补全静音控制、GetCurrentTransportActions、HLS/TS/DASH 协议声明与动态 IP 刷新，修复 GENA 事件订阅 Socket 泄漏及非投屏看直播时的每秒轮询开销\n- 优化：EPG 升级为零 DOM 单遍流式解析 + 24 小时旧缓存秒出与后台静默刷新；分屏选台页修复首屏台标竞态、接入本地 WebP 台标瞬时兜底并升级卡片与收藏分类体验\n- 修复：修复 v1.5.29 Android Kotlin 编译因 KDoc 注释含嵌套 /* 符号导致的构建失败",
+    "en": "- Improve: Overhaul DLNA DMR server with Android Wi-Fi MulticastLock, full 6-target UPnP/SSDP discovery & ST matching, Windows port-1900 reuse fix, and automatic LAN IP/boot retry\n- Fix: Fix DLNA resume after pause, pause position overwrite, millisecond Seek parsing, rapid episode-switch close race, and inability to recast the same URL after exiting on TV\n- Improve: Add SetMute, GetCurrentTransportActions, full HLS/TS/DASH sink protocols, shared GENA HttpClient (fixes socket leak) with renewal & incrementing SEQ, and skip 1s DLNA polling during normal IPTV playback\n- Improve: Include v1.5.29 fast zero-DOM EPG parser/stale-while-revalidate cache and multi-screen selector instant local WebP logos & UI upgrades\n- Fix: Fix Kotlin nested block-comment syntax error in MultiScreenPlayerFragment.kt from v1.5.29"
   },
   "minVersion": "1.0.0"
 }
