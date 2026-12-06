@@ -108,8 +108,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   Future<void> _enableWakelock() async {
-    // 手机端使用原生方法确保屏幕常亮
-    if (PlatformDetector.isMobile) {
+    // Android（手机与 TV）统一使用原生 FLAG_KEEP_SCREEN_ON，避免 Android TV 上 wakelock_plus 抛 PlatformException
+    if (PlatformDetector.isAndroid) {
       try {
         await PlatformDetector.setKeepScreenOn(true);
       } catch (e) {
@@ -118,7 +118,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     } else {
       // 其他平台使用wakelock_plus
       try {
-      // 添加短暂的延迟，确保 Flutter 引擎完全初始化
+        // 添加短暂的延迟，确保 Flutter 引擎完全初始化
         await Future.delayed(const Duration(milliseconds: 100));
         await WakelockPlus.enable();
         final enabled = await WakelockPlus.enabled;
@@ -642,19 +642,21 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
 
     // 重置亮度到系统默认
-    try {
-      ScreenBrightness.instance.resetApplicationScreenBrightness();
-    } catch (_) {}
-
-    // 全抽棴屏箷甯镐寒
     if (PlatformDetector.isMobile) {
-      PlatformDetector.setKeepScreenOn(false);
+      unawaited(
+        ScreenBrightness.instance.resetApplicationScreenBrightness().catchError((_) {}),
+      );
+    }
+
+    // 关闭屏幕常亮
+    if (PlatformDetector.isAndroid) {
+      unawaited(PlatformDetector.setKeepScreenOn(false));
     } else {
-      try {
-        WakelockPlus.disable();
-      } catch (e) {
-        ServiceLocator.log.d('PlayerScreen: Failed to disable wakelock: $e');
-      }
+      unawaited(
+        WakelockPlus.disable().catchError((e) {
+          ServiceLocator.log.d('PlayerScreen: Failed to disable wakelock: $e');
+        }),
+      );
     }
 
     // Restore system UI

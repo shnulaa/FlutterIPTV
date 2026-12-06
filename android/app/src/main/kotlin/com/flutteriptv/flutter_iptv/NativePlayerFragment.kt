@@ -21,7 +21,7 @@ import android.widget.Toast
 import androidx.fragment.app.Fragment
 import androidx.media3.common.C
 import androidx.media3.common.Format
-import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
@@ -136,6 +136,9 @@ class NativePlayerFragment : Fragment() {
 
     // Channel & source state
     private var currentUrl: String = ""
+    private var currentResolvedUrl: String = ""
+    private var currentMimeType: String? = null
+    private var hlsFallbackAttempted: Boolean = false
     private var currentName: String = ""
     private var currentIndex: Int = 0
     private var currentSourceIndex: Int = 0
@@ -417,6 +420,9 @@ class NativePlayerFragment : Fragment() {
         isAutoSwitching = false
         isAutoDetecting = false
         isManualSwitching = false
+        currentResolvedUrl = ""
+        currentMimeType = null
+        hlsFallbackAttempted = false
         triedSourcesInCycle.clear()
 
         val sources = getCurrentSources()
@@ -1186,8 +1192,17 @@ class NativePlayerFragment : Fragment() {
                 NativeLogger.d(TAG, "播放稳定，记住源 ${currentSourceIndex + 1} 并重置重试状态")
                 retryCount = 0
                 isAutoSwitching = false
+                hlsFallbackAttempted = false
                 triedSourcesInCycle.clear()
                 SourceHealthStore.markSuccess(getCurrentChannelKey(), currentSourceIndex, currentUrl)
+                val stableMime = currentMimeType
+                if (!stableMime.isNullOrBlank() && currentUrl.isNotEmpty()) {
+                    RedirectResolver.cacheDetectedMimeType(
+                        originalUrl = currentUrl,
+                        resolvedUrl = currentResolvedUrl.ifEmpty { currentUrl },
+                        mimeType = stableMime
+                    )
+                }
             }
         }
         handler.postDelayed(stabilityRunnable!!, STABILITY_CONFIRM_MS)
@@ -1234,6 +1249,35 @@ class NativePlayerFragment : Fragment() {
         val myVerificationId = currentVerificationId
         val sources = getCurrentSources()
         val hasMulti = sources.size > 1
+
+        // Layer 3 fallback: extensionless HLS streams whose Content-Type was missing/misconfigured
+        // or whose redirect probe timed out fail immediately with 3003 (container unsupported) when
+        // ExoPlayer treats #EXTM3U text as a progressive media stream. Retry once as explicit HLS.
+        if (error?.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED &&
+            !hlsFallbackAttempted &&
+            currentMimeType != MimeTypes.APPLICATION_M3U8 &&
+            currentUrl.isNotEmpty()
+        ) {
+            val cleanUrl = TvPlayerCore.parseStreamUrl(currentUrl, userAgent).url
+            val scheme = cleanUrl.substringBefore("://", "").lowercase()
+            if (scheme == "http" || scheme == "https") {
+                hlsFallbackAttempted = true
+                val fallbackUrl = currentResolvedUrl.ifEmpty { null }
+                NativeLogger.w(
+                    TAG,
+                    "检测到 3003 容器无法识别，尝试以 HLS (application/x-mpegURL) 模式兜底重试: ${fallbackUrl ?: currentUrl}"
+                )
+                updateStatus("Retrying")
+                showLoading()
+                playUrl(
+                    rawUrl = currentUrl,
+                    expectedVerificationId = myVerificationId,
+                    preResolvedUrl = fallbackUrl,
+                    preResolvedMimeType = MimeTypes.APPLICATION_M3U8
+                )
+                return
+            }
+        }
 
         // Always invalidate cached 302 redirect on failure (tokens may have expired)
         if (currentUrl.isNotEmpty()) {
@@ -1325,12 +1369,16 @@ class NativePlayerFragment : Fragment() {
                     currentSourceIndex = hitIndex
                     retryCount = 0
                     currentUrl = sources[hitIndex]
+                    currentResolvedUrl = ""
+                    currentMimeType = null
+                    hlsFallbackAttempted = false
 
                     updateSourceIndicator()
                     playUrl(
                         rawUrl = currentUrl,
                         expectedVerificationId = myVerificationId,
-                        preResolvedUrl = probeResult.resolvedUrl
+                        preResolvedUrl = probeResult.resolvedUrl,
+                        preResolvedMimeType = probeResult.mimeType
                     )
                 } else {
                     NativeLogger.e(TAG, "剩余备用源探活全部失败")
@@ -1345,7 +1393,8 @@ class NativePlayerFragment : Fragment() {
         rawUrl: String,
         expectedVerificationId: Long = currentVerificationId,
         forceFreshRedirect: Boolean = false,
-        preResolvedUrl: String? = null
+        preResolvedUrl: String? = null,
+        preResolvedMimeType: String? = null
     ) {
         NativeLogger.i(TAG, ">>> 开始播放URL: $rawUrl")
         val startTime = System.currentTimeMillis()
@@ -1362,7 +1411,7 @@ class NativePlayerFragment : Fragment() {
 
         val parsed = TvPlayerCore.parseStreamUrl(rawUrl, userAgent)
 
-        fun startOnMainThread(resolvedUrl: String) {
+        fun startOnMainThread(resolvedUrl: String, mimeType: String?) {
             if (expectedVerificationId != currentVerificationId || !isAdded || view == null) {
                 return
             }
@@ -1373,7 +1422,9 @@ class NativePlayerFragment : Fragment() {
                 return
             }
 
-            NativeLogger.d(TAG, ">>> 使用播放地址: $resolvedUrl")
+            currentResolvedUrl = resolvedUrl
+            currentMimeType = mimeType
+            NativeLogger.d(TAG, ">>> 使用播放地址: $resolvedUrl (mime=${mimeType ?: "auto"})")
             val playStartTime = System.currentTimeMillis()
 
             if (parsed.headers.isNotEmpty() || parsed.userAgent != userAgent) {
@@ -1381,11 +1432,12 @@ class NativePlayerFragment : Fragment() {
                     context = ctx,
                     resolvedUrl = resolvedUrl,
                     userAgent = parsed.userAgent,
-                    extraHeaders = parsed.headers
+                    extraHeaders = parsed.headers,
+                    mimeType = mimeType
                 )
                 exoPlayer.setMediaSource(mediaSource)
             } else {
-                exoPlayer.setMediaItem(MediaItem.fromUri(resolvedUrl))
+                exoPlayer.setMediaItem(TvPlayerCore.buildMediaItem(resolvedUrl, mimeType))
             }
             exoPlayer.prepare()
             exoPlayer.playWhenReady = true
@@ -1396,7 +1448,7 @@ class NativePlayerFragment : Fragment() {
         }
 
         if (!preResolvedUrl.isNullOrEmpty()) {
-            startOnMainThread(preResolvedUrl)
+            startOnMainThread(preResolvedUrl, preResolvedMimeType)
             return
         }
 
@@ -1404,16 +1456,20 @@ class NativePlayerFragment : Fragment() {
             if (expectedVerificationId != currentVerificationId) return@execute
 
             val redirectStartTime = System.currentTimeMillis()
-            val realUrl = RedirectResolver.resolveRealPlayUrl(
+            val resolved = RedirectResolver.resolveStream(
                 url = rawUrl,
                 useCache = !forceFreshRedirect,
                 userAgent = parsed.userAgent
             )
+            val effectiveMimeType = preResolvedMimeType ?: resolved.mimeType
             val redirectTime = System.currentTimeMillis() - redirectStartTime
-            NativeLogger.d(TAG, ">>> 302重定向解析完成 (${redirectTime}ms): $realUrl")
+            NativeLogger.d(
+                TAG,
+                ">>> 流地址解析完成 (${redirectTime}ms): ${resolved.url} (mime=${effectiveMimeType ?: "auto"})"
+            )
 
             activity?.runOnUiThread {
-                startOnMainThread(realUrl)
+                startOnMainThread(resolved.url, effectiveMimeType)
             }
         }
     }
@@ -1609,6 +1665,7 @@ class NativePlayerFragment : Fragment() {
             try {
                 var foundIndex = -1
                 var foundResolvedUrl: String? = null
+                var foundMimeType: String? = null
                 var idx = (startIndex + step + sources.size) % sources.size
                 var checked = 0
 
@@ -1634,6 +1691,7 @@ class NativePlayerFragment : Fragment() {
                     if (probe.available) {
                         foundIndex = idx
                         foundResolvedUrl = probe.resolvedUrl
+                        foundMimeType = probe.mimeType
                         break
                     } else {
                         SourceHealthStore.markFailed(sources[idx])
@@ -1659,11 +1717,15 @@ class NativePlayerFragment : Fragment() {
 
                     currentSourceIndex = targetIndex
                     currentUrl = sources[targetIndex]
+                    currentResolvedUrl = ""
+                    currentMimeType = null
+                    hlsFallbackAttempted = false
                     updateSourceIndicator()
                     playUrl(
                         rawUrl = currentUrl,
                         expectedVerificationId = myVerificationId,
-                        preResolvedUrl = foundResolvedUrl
+                        preResolvedUrl = foundResolvedUrl,
+                        preResolvedMimeType = foundMimeType
                     )
                 }
             } catch (e: Exception) {

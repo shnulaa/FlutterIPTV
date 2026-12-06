@@ -1,15 +1,17 @@
 package com.flutteriptv.flutter_iptv
 
 import android.util.Log
+import androidx.media3.common.MimeTypes
 import okhttp3.Request
+import okhttp3.Response
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Unified 302 redirect resolver and real stream availability prober for Android TV.
- * Uses the shared OkHttp connection pool from TvPlayerCore and thread-safe caching.
+ * Unified 302 redirect resolver, stream MIME type detector, and real stream availability prober
+ * for Android TV. Uses the shared OkHttp connection pool from TvPlayerCore and thread-safe caching.
  */
 object RedirectResolver {
     private const val TAG = "RedirectResolver"
@@ -17,17 +19,94 @@ object RedirectResolver {
     private const val SOCKET_PROBE_TIMEOUT_MS = 2500
     private const val DEFAULT_USER_AGENT = TvPlayerCore.DEFAULT_USER_AGENT
 
+    data class ResolvedStream(
+        val url: String,
+        val mimeType: String? = null
+    )
+
     data class ProbeResult(
         val available: Boolean,
         val resolvedUrl: String,
         val statusCode: Int = 0,
         val latencyMs: Long = 0L,
-        val reason: String = ""
+        val reason: String = "",
+        val mimeType: String? = null
     )
 
-    // 302 cache (15 minutes TTL to avoid stale auth tokens on IPTV CDNs)
+    private data class CacheEntry(
+        val url: String,
+        val mimeType: String?,
+        val timestamp: Long
+    )
+
+    // 302 & MIME cache (15 minutes TTL to avoid stale auth tokens on IPTV CDNs)
     private const val CACHE_EXPIRY_MS = 15 * 60 * 1000L
-    private val redirectCache = ConcurrentHashMap<String, Pair<String, Long>>()
+    private val redirectCache = ConcurrentHashMap<String, CacheEntry>()
+
+    /**
+     * Resolves real playback URL (handling 302 redirects) and detects stream MIME type
+     * (e.g. extensionless HLS/DASH URLs returning Content-Type: application/x-mpegURL or #EXTM3U).
+     */
+    fun resolveStream(
+        url: String,
+        useCache: Boolean = true,
+        userAgent: String = DEFAULT_USER_AGENT
+    ): ResolvedStream {
+        val startTime = System.currentTimeMillis()
+        val parsed = TvPlayerCore.parseStreamUrl(url, userAgent)
+        val cleanUrl = parsed.url
+
+        if (cleanUrl.isEmpty()) return ResolvedStream("")
+
+        if (!isHttpProtocol(cleanUrl)) {
+            NativeLogger.d(TAG, "✓ 非HTTP协议，跳过302检查: $cleanUrl")
+            return ResolvedStream(cleanUrl, detectMimeTypeFromUrl(cleanUrl))
+        }
+
+        if (isUdpxyUrl(cleanUrl)) {
+            NativeLogger.d(TAG, "✓ 检测到udpxy URL，跳过302检查: $cleanUrl")
+            return ResolvedStream(cleanUrl, null)
+        }
+
+        if (isDirectStreamUrl(cleanUrl)) {
+            val mimeType = detectMimeTypeFromUrl(cleanUrl)
+            NativeLogger.d(TAG, "✓ 检测到直接流媒体URL，跳过302检查: $cleanUrl (mime=${mimeType ?: "auto"})")
+            return ResolvedStream(cleanUrl, mimeType)
+        }
+
+        if (useCache) {
+            val cached = redirectCache[cleanUrl]
+            if (cached != null) {
+                if (System.currentTimeMillis() - cached.timestamp < CACHE_EXPIRY_MS) {
+                    val elapsed = System.currentTimeMillis() - startTime
+                    NativeLogger.d(
+                        TAG,
+                        "✓ 使用缓存解析 (${elapsed}ms): $cleanUrl -> ${cached.url} (mime=${cached.mimeType ?: "auto"})"
+                    )
+                    return ResolvedStream(cached.url, cached.mimeType)
+                } else {
+                    redirectCache.remove(cleanUrl)
+                }
+            }
+        }
+
+        val resolved = resolveRedirectIterative(
+            initialUrl = cleanUrl,
+            startTime = startTime,
+            userAgent = parsed.userAgent,
+            extraHeaders = parsed.headers
+        )
+
+        if (useCache && (resolved.url != cleanUrl || resolved.mimeType != null)) {
+            redirectCache[cleanUrl] = CacheEntry(
+                url = resolved.url,
+                mimeType = resolved.mimeType,
+                timestamp = System.currentTimeMillis()
+            )
+        }
+
+        return resolved
+    }
 
     /**
      * Resolves real playback URL (handling 302 redirects with thread-safe cache).
@@ -37,53 +116,22 @@ object RedirectResolver {
         useCache: Boolean = true,
         userAgent: String = DEFAULT_USER_AGENT
     ): String {
-        val startTime = System.currentTimeMillis()
-        val parsed = TvPlayerCore.parseStreamUrl(url, userAgent)
-        val cleanUrl = parsed.url
+        return resolveStream(url, useCache, userAgent).url
+    }
 
-        if (cleanUrl.isEmpty()) return ""
-
-        if (!isHttpProtocol(cleanUrl)) {
-            NativeLogger.d(TAG, "✓ 非HTTP协议，跳过302检查: $cleanUrl")
-            return cleanUrl
-        }
-
-        if (isUdpxyUrl(cleanUrl)) {
-            NativeLogger.d(TAG, "✓ 检测到udpxy URL，跳过302检查: $cleanUrl")
-            return cleanUrl
-        }
-
-        if (isDirectStreamUrl(cleanUrl)) {
-            NativeLogger.d(TAG, "✓ 检测到直接流媒体URL，跳过302检查: $cleanUrl")
-            return cleanUrl
-        }
-
-        if (useCache) {
-            val cached = redirectCache[cleanUrl]
-            if (cached != null) {
-                val (cachedUrl, timestamp) = cached
-                if (System.currentTimeMillis() - timestamp < CACHE_EXPIRY_MS) {
-                    val elapsed = System.currentTimeMillis() - startTime
-                    NativeLogger.d(TAG, "✓ 使用缓存的重定向 (${elapsed}ms): $cleanUrl -> $cachedUrl")
-                    return cachedUrl
-                } else {
-                    redirectCache.remove(cleanUrl)
-                }
-            }
-        }
-
-        val realUrl = resolveRedirectIterative(
-            initialUrl = cleanUrl,
-            startTime = startTime,
-            userAgent = parsed.userAgent,
-            extraHeaders = parsed.headers
+    /**
+     * Caches a MIME type discovered via playback fallback so subsequent zaps start directly with it.
+     */
+    fun cacheDetectedMimeType(originalUrl: String, resolvedUrl: String, mimeType: String) {
+        val cleanOrig = TvPlayerCore.parseStreamUrl(originalUrl).url
+        val cleanResolved = TvPlayerCore.parseStreamUrl(resolvedUrl).url.ifEmpty { cleanOrig }
+        if (cleanOrig.isEmpty() || mimeType.isBlank()) return
+        redirectCache[cleanOrig] = CacheEntry(
+            url = cleanResolved,
+            mimeType = mimeType,
+            timestamp = System.currentTimeMillis()
         )
-
-        if (useCache && realUrl != cleanUrl) {
-            redirectCache[cleanUrl] = Pair(realUrl, System.currentTimeMillis())
-        }
-
-        return realUrl
+        NativeLogger.d(TAG, "✓ 缓存流MIME类型: $cleanOrig -> $mimeType")
     }
 
     /**
@@ -170,8 +218,11 @@ object RedirectResolver {
                         return ProbeResult(false, currentUrl, code, elapsed, "Empty response body")
                     }
 
-                    val isPlaylist = isPlaylistLike(currentUrl, contentType)
-                    val bufferSize = if (isPlaylist) 1024 else 64
+                    val headerMime = detectMimeTypeFromContentType(contentType) ?: detectMimeTypeFromUrl(currentUrl)
+                    val shouldInspectBody = headerMime != null ||
+                        isPlaylistLike(currentUrl, contentType) ||
+                        isAmbiguousContentType(contentType)
+                    val bufferSize = if (shouldInspectBody) 512 else 64
                     val buffer = ByteArray(bufferSize)
                     val bytesRead = bodyStream.read(buffer)
                     // Immediately abort the live stream download once first bytes arrive
@@ -182,23 +233,36 @@ object RedirectResolver {
                         return ProbeResult(false, currentUrl, code, totalElapsed, "No stream bytes")
                     }
 
-                    if (isPlaylist) {
-                        val snippet = String(buffer, 0, bytesRead, Charsets.UTF_8).trimStart()
-                        val snippetLower = snippet.lowercase()
-                        if (snippetLower.startsWith("<!doctype") || snippetLower.startsWith("<html")) {
-                            return ProbeResult(false, currentUrl, code, totalElapsed, "Invalid playlist HTML")
-                        }
-                        if (contentType.contains("mpegurl") || currentUrl.lowercase().contains(".m3u8")) {
-                            if (!snippet.contains("#EXT", ignoreCase = true)) {
+                    var detectedMime = headerMime
+                    if (shouldInspectBody) {
+                        val isExpectedM3u8 = detectedMime == MimeTypes.APPLICATION_M3U8 ||
+                            contentType.contains("mpegurl") ||
+                            currentUrl.lowercase().contains(".m3u8")
+                        val snippet = decodeTextHead(buffer, bytesRead)
+                        if (snippet != null) {
+                            val snippetLower = snippet.lowercase()
+                            if (snippetLower.startsWith("<!doctype") || snippetLower.startsWith("<html")) {
+                                return ProbeResult(false, currentUrl, code, totalElapsed, "Invalid playlist HTML")
+                            }
+                            if (detectedMime == null) {
+                                detectedMime = detectMimeTypeFromBody(snippet)
+                            }
+                            if (isExpectedM3u8 && !snippet.contains("#EXT", ignoreCase = true)) {
                                 return ProbeResult(false, currentUrl, code, totalElapsed, "Missing #EXTM3U header")
                             }
+                        } else if (isExpectedM3u8) {
+                            return ProbeResult(false, currentUrl, code, totalElapsed, "Missing #EXTM3U header")
                         }
                     }
 
-                    if (currentUrl != cleanUrl) {
-                        redirectCache[cleanUrl] = Pair(currentUrl, System.currentTimeMillis())
+                    if (currentUrl != cleanUrl || detectedMime != null) {
+                        redirectCache[cleanUrl] = CacheEntry(
+                            url = currentUrl,
+                            mimeType = detectedMime,
+                            timestamp = System.currentTimeMillis()
+                        )
                     }
-                    return ProbeResult(true, currentUrl, code, totalElapsed, "OK")
+                    return ProbeResult(true, currentUrl, code, totalElapsed, "OK", detectedMime)
                 }
             } catch (e: Exception) {
                 call.cancel()
@@ -234,12 +298,13 @@ object RedirectResolver {
         startTime: Long,
         userAgent: String,
         extraHeaders: Map<String, String>
-    ): String {
+    ): ResolvedStream {
         var currentUrl = initialUrl
         for (depth in 0 until MAX_REDIRECT_DEPTH) {
             if (depth > 0 && isDirectStreamUrl(currentUrl)) {
-                NativeLogger.d(TAG, "✓ 第${depth}层重定向后检测到直接流媒体URL: $currentUrl")
-                return currentUrl
+                val urlMime = detectMimeTypeFromUrl(currentUrl)
+                NativeLogger.d(TAG, "✓ 第${depth}层重定向后检测到直接流媒体URL: $currentUrl (mime=${urlMime ?: "auto"})")
+                return ResolvedStream(currentUrl, urlMime)
             }
 
             val reqBuilder = Request.Builder()
@@ -275,21 +340,132 @@ object RedirectResolver {
                         }
                     }
 
+                    var detectedMime = detectMimeTypeFromUrl(currentUrl)
+                    if (code in 200..299 && detectedMime == null) {
+                        val contentType = response.header("Content-Type")
+                        detectedMime = detectMimeTypeFromContentType(contentType)
+                        if (detectedMime == null && isAmbiguousContentType(contentType)) {
+                            detectedMime = peekMimeTypeFromBody(response)
+                        }
+                    }
+
                     call.cancel()
                     val totalTime = System.currentTimeMillis() - startTime
-                    NativeLogger.d(TAG, "✓ 第${depth + 1}层无重定向 (累计:${totalTime}ms)，响应码: $code，最终URL: $currentUrl")
-                    return currentUrl
+                    NativeLogger.d(
+                        TAG,
+                        "✓ 第${depth + 1}层无重定向 (累计:${totalTime}ms)，响应码: $code，MIME: ${detectedMime ?: "auto"}，最终URL: $currentUrl"
+                    )
+                    return ResolvedStream(currentUrl, detectedMime)
                 }
             } catch (e: Exception) {
                 call.cancel()
                 val totalTime = System.currentTimeMillis() - startTime
                 NativeLogger.e(TAG, "✗ 第${depth + 1}层解析失败 (${totalTime}ms): ${e.message}", e)
-                return currentUrl
+                return ResolvedStream(currentUrl, detectMimeTypeFromUrl(currentUrl))
             }
         }
 
         NativeLogger.w(TAG, "⚠ 达到最大重定向深度($MAX_REDIRECT_DEPTH)，停止解析: $currentUrl")
-        return currentUrl
+        return ResolvedStream(currentUrl, detectMimeTypeFromUrl(currentUrl))
+    }
+
+    fun detectMimeTypeFromUrl(url: String): String? {
+        return try {
+            val path = URL(url).path.lowercase()
+            when {
+                path.endsWith(".m3u8") -> MimeTypes.APPLICATION_M3U8
+                path.endsWith(".mpd") -> MimeTypes.APPLICATION_MPD
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun detectMimeTypeFromContentType(contentType: String?): String? {
+        if (contentType.isNullOrBlank()) return null
+        val normalized = contentType.substringBefore(';').trim().lowercase()
+        return when {
+            normalized == "application/x-mpegurl" ||
+                normalized == "application/vnd.apple.mpegurl" ||
+                normalized == "application/vnd.apple.mpegurl.audio" ||
+                normalized == "audio/mpegurl" ||
+                normalized == "audio/x-mpegurl" ||
+                normalized.contains("mpegurl") -> MimeTypes.APPLICATION_M3U8
+            normalized == "application/dash+xml" ||
+                normalized.contains("dash+xml") -> MimeTypes.APPLICATION_MPD
+            else -> null
+        }
+    }
+
+    fun detectMimeTypeFromBody(snippet: String?): String? {
+        if (snippet.isNullOrBlank()) return null
+        val head = snippet.trimStart('\uFEFF', ' ', '\t', '\r', '\n').take(256)
+        return when {
+            head.startsWith("#EXTM3U", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
+            head.contains("<MPD", ignoreCase = true) -> MimeTypes.APPLICATION_MPD
+            else -> null
+        }
+    }
+
+    private fun isAmbiguousContentType(contentType: String?): Boolean {
+        if (contentType.isNullOrBlank()) return true
+        val normalized = contentType.substringBefore(';').trim().lowercase()
+        if (normalized.startsWith("video/") || normalized.startsWith("audio/")) {
+            return false
+        }
+        if (normalized.contains("text/html")) {
+            return false
+        }
+        return normalized == "application/octet-stream" ||
+            normalized == "binary/octet-stream" ||
+            normalized == "text/plain" ||
+            normalized == "text/xml" ||
+            normalized == "application/xml" ||
+            normalized.startsWith("text/") ||
+            normalized.startsWith("application/")
+    }
+
+    private fun peekMimeTypeFromBody(response: Response): String? {
+        return try {
+            val stream = response.body?.byteStream() ?: return null
+            val buffer = ByteArray(512)
+            val bytesRead = stream.read(buffer)
+            if (bytesRead <= 0) return null
+            val snippet = decodeTextHead(buffer, bytesRead) ?: return null
+            detectMimeTypeFromBody(snippet)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Decodes text header only if the first non-whitespace byte looks like a playlist/XML/HTML
+     * marker (`#` or `<`), skipping binary media payloads (MPEG-TS 0x47, FLV, MP4) immediately.
+     */
+    private fun decodeTextHead(buffer: ByteArray, bytesRead: Int): String? {
+        var idx = 0
+        if (bytesRead >= 3 &&
+            (buffer[0].toInt() and 0xFF) == 0xEF &&
+            (buffer[1].toInt() and 0xFF) == 0xBB &&
+            (buffer[2].toInt() and 0xFF) == 0xBF
+        ) {
+            idx = 3
+        }
+        while (idx < bytesRead) {
+            val b = buffer[idx].toInt() and 0xFF
+            if (b == ' '.code || b == '\t'.code || b == '\r'.code || b == '\n'.code) {
+                idx++
+            } else {
+                break
+            }
+        }
+        if (idx >= bytesRead) return null
+        val firstChar = buffer[idx].toInt() and 0xFF
+        if (firstChar != '#'.code && firstChar != '<'.code) {
+            return null
+        }
+        return String(buffer, idx, bytesRead - idx, Charsets.UTF_8)
     }
 
     private fun resolveLocationUrl(baseUrl: String, location: String): String {
@@ -362,7 +538,7 @@ object RedirectResolver {
         val iterator = redirectCache.entries.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
-            if (now - entry.value.second >= CACHE_EXPIRY_MS) {
+            if (now - entry.value.timestamp >= CACHE_EXPIRY_MS) {
                 iterator.remove()
             }
         }
@@ -371,12 +547,12 @@ object RedirectResolver {
     fun getCacheStats(): Map<String, Any> {
         return mapOf(
             "total" to redirectCache.size,
-            "entries" to redirectCache.map { (url, pair) ->
-                val (realUrl, timestamp) = pair
-                val age = (System.currentTimeMillis() - timestamp) / 1000 / 60
+            "entries" to redirectCache.map { (url, entry) ->
+                val age = (System.currentTimeMillis() - entry.timestamp) / 1000 / 60
                 mapOf(
                     "url" to url,
-                    "realUrl" to realUrl,
+                    "realUrl" to entry.url,
+                    "mimeType" to (entry.mimeType ?: "auto"),
                     "age" to "${age}分钟"
                 )
             }

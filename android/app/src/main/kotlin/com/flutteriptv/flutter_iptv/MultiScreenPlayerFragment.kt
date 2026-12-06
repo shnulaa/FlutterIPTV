@@ -18,7 +18,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.fragment.app.Fragment
-import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
@@ -53,6 +53,9 @@ class MultiScreenPlayerFragment : Fragment() {
         var channelIndex: Int = -1,
         var channelName: String = "",
         var channelUrl: String = "",
+        var resolvedUrl: String = "",
+        var mimeType: String? = null,
+        var hlsFallbackAttempted: Boolean = false,
         var isLoading: Boolean = false,
         var hasError: Boolean = false,
         var videoWidth: Int = 0,
@@ -525,12 +528,21 @@ class MultiScreenPlayerFragment : Fragment() {
             if (state.channelIndex >= 0 && p.isPlaying && p.playbackState == Player.STATE_READY) {
                 state.retryCount = 0
                 state.isAutoSwitching = false
+                state.hlsFallbackAttempted = false
                 triedSourcesPerScreen[screenIndex].clear()
                 SourceHealthStore.markSuccess(
                     channelKey = getChannelKey(state.channelIndex),
                     sourceIndex = state.currentSourceIndex,
                     url = state.channelUrl
                 )
+                val stableMime = state.mimeType
+                if (!stableMime.isNullOrBlank() && state.channelUrl.isNotEmpty()) {
+                    RedirectResolver.cacheDetectedMimeType(
+                        originalUrl = state.channelUrl,
+                        resolvedUrl = state.resolvedUrl.ifEmpty { state.channelUrl },
+                        mimeType = stableMime
+                    )
+                }
             }
         }
         handler.postDelayed(stabilityRunnables[screenIndex]!!, STABILITY_CONFIRM_MS)
@@ -553,6 +565,36 @@ class MultiScreenPlayerFragment : Fragment() {
         val generation = screenGenerations[screenIndex]
         val sources = getSourcesForChannel(state.channelIndex)
         val hasMulti = sources.size > 1
+
+        // Layer 3 fallback: retry once as explicit HLS on 3003 container-unsupported errors
+        // (e.g. extensionless HLS streams when Content-Type was absent or resolver timed out).
+        if (error?.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED &&
+            !state.hlsFallbackAttempted &&
+            state.mimeType != MimeTypes.APPLICATION_M3U8 &&
+            state.channelUrl.isNotEmpty()
+        ) {
+            val cleanUrl = TvPlayerCore.parseStreamUrl(state.channelUrl, userAgent).url
+            val scheme = cleanUrl.substringBefore("://", "").lowercase()
+            if (scheme == "http" || scheme == "https") {
+                state.hlsFallbackAttempted = true
+                state.isLoading = true
+                state.hasError = false
+                updateScreenOverlay(screenIndex)
+                val fallbackUrl = state.resolvedUrl.ifEmpty { null }
+                NativeLogger.w(
+                    TAG,
+                    "屏幕 $screenIndex 检测到 3003 容器无法识别，尝试以 HLS 模式兜底重试: ${fallbackUrl ?: state.channelUrl}"
+                )
+                playUrlOnScreen(
+                    screenIndex = screenIndex,
+                    rawUrl = state.channelUrl,
+                    expectedGeneration = generation,
+                    preResolvedUrl = fallbackUrl,
+                    preResolvedMimeType = MimeTypes.APPLICATION_M3U8
+                )
+                return
+            }
+        }
 
         if (state.channelUrl.isNotEmpty()) {
             RedirectResolver.clearCache(state.channelUrl)
@@ -645,6 +687,9 @@ class MultiScreenPlayerFragment : Fragment() {
                     state.retryCount = 0
                     state.isAutoSwitching = true
                     state.channelUrl = sources[hitIndex]
+                    state.resolvedUrl = ""
+                    state.mimeType = null
+                    state.hlsFallbackAttempted = false
                     state.isLoading = true
                     state.hasError = false
                     updateScreenOverlay(screenIndex)
@@ -652,7 +697,8 @@ class MultiScreenPlayerFragment : Fragment() {
                         screenIndex = screenIndex,
                         rawUrl = state.channelUrl,
                         expectedGeneration = generation,
-                        preResolvedUrl = probeResult.resolvedUrl
+                        preResolvedUrl = probeResult.resolvedUrl,
+                        preResolvedMimeType = probeResult.mimeType
                     )
                 } else {
                     state.isLoading = false
@@ -700,6 +746,9 @@ class MultiScreenPlayerFragment : Fragment() {
             this.channelIndex = channelIndex
             this.channelName = name
             this.channelUrl = url
+            this.resolvedUrl = ""
+            this.mimeType = null
+            this.hlsFallbackAttempted = false
             this.isLoading = true
             this.hasError = false
             this.videoWidth = 0
@@ -718,12 +767,13 @@ class MultiScreenPlayerFragment : Fragment() {
         rawUrl: String,
         expectedGeneration: Long = screenGenerations[screenIndex],
         forceFreshRedirect: Boolean = false,
-        preResolvedUrl: String? = null
+        preResolvedUrl: String? = null,
+        preResolvedMimeType: String? = null
     ) {
         scheduleBufferingTimeout(screenIndex, expectedGeneration)
         val parsed = TvPlayerCore.parseStreamUrl(rawUrl, userAgent)
 
-        fun startOnMainThread(resolvedUrl: String) {
+        fun startOnMainThread(resolvedUrl: String, mimeType: String?) {
             if (expectedGeneration != screenGenerations[screenIndex] || !isAdded || view == null) return
             val exoPlayer = players[screenIndex] ?: return
             val ctx = context ?: return
@@ -732,16 +782,20 @@ class MultiScreenPlayerFragment : Fragment() {
                 return
             }
 
+            screenStates[screenIndex].resolvedUrl = resolvedUrl
+            screenStates[screenIndex].mimeType = mimeType
+
             if (parsed.headers.isNotEmpty() || parsed.userAgent != userAgent) {
                 val mediaSource = TvPlayerCore.createMediaSource(
                     context = ctx,
                     resolvedUrl = resolvedUrl,
                     userAgent = parsed.userAgent,
-                    extraHeaders = parsed.headers
+                    extraHeaders = parsed.headers,
+                    mimeType = mimeType
                 )
                 exoPlayer.setMediaSource(mediaSource)
             } else {
-                exoPlayer.setMediaItem(MediaItem.fromUri(resolvedUrl))
+                exoPlayer.setMediaItem(TvPlayerCore.buildMediaItem(resolvedUrl, mimeType))
             }
             exoPlayer.prepare()
             exoPlayer.playWhenReady = true
@@ -749,19 +803,20 @@ class MultiScreenPlayerFragment : Fragment() {
         }
 
         if (!preResolvedUrl.isNullOrEmpty()) {
-            startOnMainThread(preResolvedUrl)
+            startOnMainThread(preResolvedUrl, preResolvedMimeType)
             return
         }
 
         SourceHealthStore.backgroundExecutor.execute {
             if (expectedGeneration != screenGenerations[screenIndex]) return@execute
-            val realUrl = RedirectResolver.resolveRealPlayUrl(
+            val resolved = RedirectResolver.resolveStream(
                 url = rawUrl,
                 useCache = !forceFreshRedirect,
                 userAgent = parsed.userAgent
             )
+            val effectiveMimeType = preResolvedMimeType ?: resolved.mimeType
             activity?.runOnUiThread {
-                startOnMainThread(realUrl)
+                startOnMainThread(resolved.url, effectiveMimeType)
             }
         }
     }
@@ -780,6 +835,9 @@ class MultiScreenPlayerFragment : Fragment() {
             channelIndex = -1
             channelName = ""
             channelUrl = ""
+            resolvedUrl = ""
+            mimeType = null
+            hlsFallbackAttempted = false
             isLoading = false
             hasError = false
             videoWidth = 0

@@ -155,14 +155,23 @@ object TvPlayerCore {
             .setDataSourceFactory(dataSourceFactory)
     }
 
+    fun buildMediaItem(url: String, mimeType: String? = null): MediaItem {
+        val builder = MediaItem.Builder().setUri(url)
+        if (!mimeType.isNullOrBlank()) {
+            builder.setMimeType(mimeType)
+        }
+        return builder.build()
+    }
+
     fun createMediaSource(
         context: Context,
         resolvedUrl: String,
         userAgent: String,
-        extraHeaders: Map<String, String>
+        extraHeaders: Map<String, String>,
+        mimeType: String? = null
     ): MediaSource {
         return createMediaSourceFactory(context, userAgent, extraHeaders)
-            .createMediaSource(MediaItem.fromUri(resolvedUrl))
+            .createMediaSource(buildMediaItem(resolvedUrl, mimeType))
     }
 
     /**
@@ -215,15 +224,28 @@ object TvPlayerCore {
             }
         } else {
             when (bufferStrength) {
-                "balanced" -> intArrayOf(20_000, 45_000, 1_500, 3_000)
-                "stable" -> intArrayOf(35_000, 75_000, 2_500, 5_000)
+                "balanced" -> intArrayOf(15_000, 35_000, 1_500, 3_000)
+                "stable" -> intArrayOf(25_000, 55_000, 2_500, 5_000)
                 else -> intArrayOf(10_000, 25_000, 600, 1_500)
+            }
+        }
+
+        // Cap sample buffer bytes so ultra-high-bitrate 4K 50fps streams (~38 Mbps)
+        // never exhaust Java heap on 2GB Android TVs while keeping ample headroom.
+        val targetBufferBytes = if (isMultiScreen) {
+            24 * 1024 * 1024
+        } else {
+            when (bufferStrength) {
+                "balanced" -> 80 * 1024 * 1024
+                "stable" -> 96 * 1024 * 1024
+                else -> 64 * 1024 * 1024
             }
         }
 
         return DefaultLoadControl.Builder()
             .setBufferDurationsMs(minBuffer, maxBuffer, playbackBuffer, rebufferBuffer)
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setTargetBufferBytes(targetBufferBytes)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
     }
 
