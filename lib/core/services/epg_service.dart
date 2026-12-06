@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:async';
-import 'package:http/http.dart' as http;
+import 'package:archive/archive.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:xml/xml.dart';
 import 'package:flutter/foundation.dart';
@@ -73,9 +73,22 @@ class EpgService {
 
   DateTime? _lastUpdate;
   bool _isLoading = false;
+  String? _lastError;
+  HttpClient? _activeClient;
+  int _loadGeneration = 0;
 
   bool get isLoading => _isLoading;
   DateTime? get lastUpdate => _lastUpdate;
+  String? get lastError => _lastError;
+
+  /// 中断当前正在下载的 EPG 请求（如用户在设置中保存了新的 EPG 链接时）
+  void cancelActiveLoad() {
+    _loadGeneration++;
+    try {
+      _activeClient?.close(force: true);
+    } catch (_) {}
+    _activeClient = null;
+  }
 
   /// 获取频道当前节目
   EpgProgram? getCurrentProgram(String? channelId, String? channelName) {
@@ -305,25 +318,125 @@ class EpgService {
     }
   }
 
+  static const String _defaultEpgUserAgent =
+      'Mozilla/5.0 (Linux; Android 11; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+
+  Future<({int statusCode, List<int> bytes, String? error})> _downloadEpgBytes(
+    Uri uri, {
+    required String userAgent,
+    required bool allowBadCert,
+    required int expectedGen,
+  }) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 15)
+      ..idleTimeout = const Duration(seconds: 10)
+      ..autoUncompress = true;
+    if (allowBadCert) {
+      client.badCertificateCallback = (_, __, ___) => true;
+    }
+    _activeClient = client;
+
+    try {
+      final request = await client
+          .getUrl(uri)
+          .timeout(const Duration(seconds: 15));
+      request.followRedirects = true;
+      request.maxRedirects = 6;
+      request.headers.set(HttpHeaders.userAgentHeader, userAgent);
+      request.headers.set(HttpHeaders.acceptHeader, 'application/xml, text/xml, application/gzip, */*');
+
+      final response =
+          await request.close().timeout(const Duration(seconds: 25));
+
+      if (expectedGen != _loadGeneration) {
+        await response.drain<void>().catchError((_) {});
+        return (statusCode: -1, bytes: const <int>[], error: '已取消旧请求');
+      }
+
+      if (response.statusCode != 200) {
+        await response.drain<void>().catchError((_) {});
+        return (
+          statusCode: response.statusCode,
+          bytes: const <int>[],
+          error: 'HTTP ${response.statusCode}',
+        );
+      }
+
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk
+          in response.timeout(const Duration(seconds: 45))) {
+        if (expectedGen != _loadGeneration) {
+          return (statusCode: -1, bytes: const <int>[], error: '已取消旧请求');
+        }
+        builder.add(chunk);
+      }
+      return (statusCode: 200, bytes: builder.takeBytes(), error: null);
+    } on TimeoutException {
+      return (statusCode: 0, bytes: const <int>[], error: '请求超时');
+    } on TlsException catch (e) {
+      return (
+        statusCode: -2,
+        bytes: const <int>[],
+        error: 'SSL证书验证失败: ${e.message}',
+      );
+    } on SocketException catch (e) {
+      return (
+        statusCode: 0,
+        bytes: const <int>[],
+        error: '网络连接失败: ${e.message}',
+      );
+    } catch (e) {
+      return (statusCode: 0, bytes: const <int>[], error: '$e');
+    } finally {
+      if (identical(_activeClient, client)) {
+        _activeClient = null;
+      }
+      try {
+        client.close(force: true);
+      } catch (_) {}
+    }
+  }
+
   /// 从 URL 加载 EPG 数据（优先读取 6 小时内的本地磁盘缓存；6~24 小时旧缓存先秒出显示再后台静默刷新）
   Future<bool> loadFromUrl(
     String url, {
     bool forceRefresh = false,
     VoidCallback? onStaleDataLoaded,
   }) async {
-    if (_isLoading) return false;
+    final trimmedUrl = url.trim();
+    if (trimmedUrl.isEmpty) {
+      _lastError = 'EPG 链接为空';
+      return false;
+    }
+
+    final Uri? uri = Uri.tryParse(trimmedUrl);
+    if (uri == null || !uri.hasScheme || (!uri.isScheme('http') && !uri.isScheme('https'))) {
+      _lastError = 'EPG 链接格式无效';
+      return false;
+    }
+
+    if (_isLoading) {
+      if (!forceRefresh) return false;
+      cancelActiveLoad();
+    }
+
+    final gen = ++_loadGeneration;
     _isLoading = true;
+    _lastError = null;
     bool hasStaleCache = false;
 
     try {
       if (!forceRefresh) {
-        final cacheHit = await _tryLoadDiskCache(url, maxAge: _cacheFreshTtl);
+        final cacheHit =
+            await _tryLoadDiskCache(trimmedUrl, maxAge: _cacheFreshTtl);
         if (cacheHit) {
           return true;
         }
         // Stale-while-revalidate: 6h~24h cache still holds +36h programs; display immediately while refreshing
-        hasStaleCache =
-            await _tryLoadDiskCache(url, maxAge: _cacheStaleFallbackTtl);
+        hasStaleCache = await _tryLoadDiskCache(
+          trimmedUrl,
+          maxAge: _cacheStaleFallbackTtl,
+        );
         if (hasStaleCache) {
           ServiceLocator.log.i(
               'EPG: Showing cached data (<24h) immediately while refreshing in background');
@@ -331,40 +444,98 @@ class EpgService {
         }
       }
 
-      ServiceLocator.log.d('EPG: Loading from $url');
-      final userAgent = ServiceLocator.settings?.userAgent ?? 'Wget/1.21.3';
+      ServiceLocator.log.d('EPG: Loading from $trimmedUrl');
 
-      final response = await http.get(
-        Uri.parse(url),
-        headers: {
-          'User-Agent': userAgent,
-          'Accept-Encoding': 'gzip',
-        },
-      ).timeout(const Duration(seconds: 30));
+      // 优先使用通用浏览器 UA，避免 Cloudflare/部分 EPG 站屏蔽 Wget/1.21.3
+      var download = await _downloadEpgBytes(
+        uri,
+        userAgent: _defaultEpgUserAgent,
+        allowBadCert: false,
+        expectedGen: gen,
+      );
 
-      if (response.statusCode != 200) {
-        ServiceLocator.log.d('EPG: HTTP error ${response.statusCode}');
+      // 老旧电视盒 CA 根证书过期（如 Cloudflare / Google Trust Services WE1）导致 SSL 握手失败时，允许降级重试读取公开 EPG
+      if (download.statusCode == -2 && gen == _loadGeneration) {
+        ServiceLocator.log
+            .w('EPG: TLS handshake failed, retrying with relaxed cert check');
+        download = await _downloadEpgBytes(
+          uri,
+          userAgent: _defaultEpgUserAgent,
+          allowBadCert: true,
+          expectedGen: gen,
+        );
+      }
+
+      // 针对 Cloudflare 等海外节点偶发超时/断流，短暂等待后自动重试 1 次
+      if (download.statusCode == 0 && gen == _loadGeneration) {
+        ServiceLocator.log
+            .w('EPG: Transient network error (${download.error}), retrying once...');
+        await Future.delayed(const Duration(milliseconds: 1200));
+        if (gen == _loadGeneration) {
+          download = await _downloadEpgBytes(
+            uri,
+            userAgent: _defaultEpgUserAgent,
+            allowBadCert: true,
+            expectedGen: gen,
+          );
+        }
+      }
+
+      // 若被 403/406 拦截且用户配置了自定义 UA，再换自定义 UA 重试一次
+      final customUa = ServiceLocator.settings?.userAgent;
+      if ((download.statusCode == 403 || download.statusCode == 406) &&
+          customUa != null &&
+          customUa.isNotEmpty &&
+          customUa != _defaultEpgUserAgent &&
+          gen == _loadGeneration) {
+        ServiceLocator.log.d('EPG: Retrying with custom UA: $customUa');
+        download = await _downloadEpgBytes(
+          uri,
+          userAgent: customUa,
+          allowBadCert: true,
+          expectedGen: gen,
+        );
+      }
+
+      if (gen != _loadGeneration) {
+        return false;
+      }
+
+      if (download.statusCode != 200 || download.bytes.isEmpty) {
+        _lastError = download.error ?? '下载内容为空 (HTTP ${download.statusCode})';
+        ServiceLocator.log.w('EPG: Download failed for $trimmedUrl -> $_lastError');
         return hasStaleCache;
       }
 
       // 在后台 isolate 中解析 XML 并按时间窗口裁剪（仅保留 -2h ~ +36h 节目，大幅降低内存占用）
       final computeData = {
-        'bytes': response.bodyBytes,
+        'bytes': download.bytes,
       };
 
       final result = await compute(_parseXmlTvInBackground, computeData);
 
+      if (gen != _loadGeneration) {
+        return false;
+      }
+
       if (result != null) {
         _applyParsedResult(result, DateTime.now());
-        unawaited(_saveDiskCache(url, result));
+        unawaited(_saveDiskCache(trimmedUrl, result));
+        _lastError = null;
         return true;
       }
+
+      _lastError = 'EPG 文件解析失败（非有效 XMLTV 格式）';
+      ServiceLocator.log.w('EPG: Parse returned null for $trimmedUrl (${download.bytes.length} bytes)');
       return hasStaleCache;
     } catch (e) {
-      ServiceLocator.log.d('EPG: Error loading: $e');
+      _lastError = '$e';
+      ServiceLocator.log.w('EPG: Error loading $trimmedUrl: $e');
       return hasStaleCache;
     } finally {
-      _isLoading = false;
+      if (gen == _loadGeneration) {
+        _isLoading = false;
+      }
     }
   }
 
@@ -444,28 +615,71 @@ class EpgService {
     }
   }
 
-  /// 在后台 isolate 中快速单遍流式解析 XMLTV（避免 6MB XML 构建完整 DOM 树导致老电视卡顿 15-40 秒）
+  /// 在后台 isolate 中快速单遍流式解析 XMLTV（支持 .xml / .xml.gz / 双层 gzip / .zip，避免大文件构建完整 DOM 树）
   static Map<String, dynamic>? _parseXmlTvInBackground(
       Map<String, dynamic> data) {
     try {
-      final bytes = data['bytes'] as List<int>;
-      final hasGzipMagic =
-          bytes.length >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b;
+      var bytes = data['bytes'] as List<int>;
+      if (bytes.isEmpty) return null;
 
-      String content;
-      if (hasGzipMagic) {
-        final decompressed = GZipCodec().decode(bytes);
-        content = _decodeContentStatic(decompressed);
-      } else {
-        content = _decodeContentStatic(bytes);
+      // 解压 Gzip（最多 2 层，兼容 CDN 重复压缩）
+      for (int i = 0; i < 2; i++) {
+        if (bytes.length >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b) {
+          bytes = GZipCodec().decode(bytes);
+        } else {
+          break;
+        }
       }
+
+      // 解压 ZIP（兼容部分国内源提供的 e.xml.zip / epg.zip）
+      if (bytes.length >= 4 &&
+          bytes[0] == 0x50 &&
+          bytes[1] == 0x4b &&
+          bytes[2] == 0x03 &&
+          bytes[3] == 0x04) {
+        final archive = ZipDecoder().decodeBytes(bytes);
+        ArchiveFile? xmlEntry;
+        for (final file in archive) {
+          if (file.isFile && file.name.toLowerCase().endsWith('.xml')) {
+            xmlEntry = file;
+            break;
+          }
+        }
+        if (xmlEntry == null) {
+          for (final file in archive) {
+            if (file.isFile) {
+              xmlEntry = file;
+              break;
+            }
+          }
+        }
+        if (xmlEntry != null && xmlEntry.content is List<int>) {
+          bytes = xmlEntry.content as List<int>;
+        }
+      }
+
+      final content = _decodeContentStatic(bytes);
+      if (content.isEmpty || !content.contains('<')) return null;
 
       final now = DateTime.now();
       final windowStart = now.subtract(const Duration(hours: 2));
       final windowEnd = now.add(const Duration(hours: 36));
 
-      final fastResult = _parseXmlTvFast(content, windowStart, windowEnd);
+      var fastResult = _parseXmlTvFast(content, windowStart, windowEnd);
       if (fastResult != null) {
+        final parsedPrograms =
+            fastResult['programs'] as Map<String, List<EpgProgram>>;
+        // 若解析出频道但当前窗口内 0 个节目（例如电视系统时间偏差或 EPG 文件略陈旧），放宽时间窗口到前后 7 天重试
+        if (parsedPrograms.isEmpty) {
+          final wideResult = _parseXmlTvFast(
+            content,
+            now.subtract(const Duration(days: 7)),
+            now.add(const Duration(days: 7)),
+          );
+          if (wideResult != null) {
+            fastResult = wideResult;
+          }
+        }
         return fastResult;
       }
 
@@ -809,20 +1023,28 @@ class EpgService {
   }
 
   static DateTime? _parseDateTimeStatic(String str) {
-    // Fast path without RegExp allocation (handles "20261130000700 +0800" and "20261130000700")
+    // Fast path without RegExp allocation (handles "20261130000700 +0800", "20261130000700", "202611300007 +0800")
     final s = str.trim();
-    if (s.length < 14) return null;
+    if (s.length < 12) return null;
     try {
       final year = int.parse(s.substring(0, 4));
       final month = int.parse(s.substring(4, 6));
       final day = int.parse(s.substring(6, 8));
       final hour = int.parse(s.substring(8, 10));
       final minute = int.parse(s.substring(10, 12));
-      final second = int.parse(s.substring(12, 14));
+      int second = 0;
+      int tzStart = 12;
+      if (s.length >= 14) {
+        final parsedSec = int.tryParse(s.substring(12, 14));
+        if (parsedSec != null) {
+          second = parsedSec;
+          tzStart = 14;
+        }
+      }
 
       // Check optional timezone offset like "+0800" or "-0500"
-      if (s.length >= 19) {
-        final rest = s.substring(14).trim();
+      if (s.length >= tzStart + 5) {
+        final rest = s.substring(tzStart).trim();
         if (rest.length >= 5 && (rest[0] == '+' || rest[0] == '-')) {
           final sign = rest[0] == '+' ? 1 : -1;
           final tzH = int.tryParse(rest.substring(1, 3));
@@ -850,11 +1072,13 @@ class EpgService {
   }
 
   void clear() {
+    cancelActiveLoad();
     _programs.clear();
     _channelNames.clear();
     _nameIndex.clear();
     _lookupCache.clear();
     _lastUpdate = null;
+    _lastError = null;
     unawaited(_clearDiskCache());
   }
 

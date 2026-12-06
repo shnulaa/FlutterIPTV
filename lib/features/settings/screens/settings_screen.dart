@@ -632,11 +632,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   if (value) {
                     // 启用 EPG 时，如果有配置 URL 则加载
                     if (settings.epgUrl != null && settings.epgUrl!.isNotEmpty) {
-                      final success = await context.read<EpgProvider>().loadEpg(settings.epgUrl!);
+                      final epgProvider = context.read<EpgProvider>();
+                      final success = await epgProvider.loadEpg(settings.epgUrl!, silent: false);
                       if (success) {
                         _showSuccess(context, strings?.epgEnabledAndLoaded ?? 'EPG enabled and loaded successfully');
                       } else {
-                        _showError(context, strings?.epgEnabledButFailed ?? 'EPG enabled but failed to load');
+                        final detail = epgProvider.error;
+                        final baseMsg = strings?.epgEnabledButFailed ?? 'EPG enabled but failed to load';
+                        _showError(context, detail != null && detail.isNotEmpty ? '$baseMsg ($detail)' : baseMsg);
                       }
                     } else {
                       _showSuccess(context, strings?.epgEnabledPleaseConfigure ?? 'EPG enabled, please configure EPG URL');
@@ -2176,19 +2179,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 await settings.setEpgUrl(newUrl);
                 Navigator.pop(dialogContext);
 
-                // 如果 URL 变化了，清除旧数据并加载新数据
-                if (newUrl != oldUrl) {
-                  final epgProvider = context.read<EpgProvider>();
-                  epgProvider.clear();
+                // URL 变化，或当前尚未加载出 EPG 数据时点击保存均触发加载/重试
+                final epgProvider = context.read<EpgProvider>();
+                if (newUrl != oldUrl || (newUrl != null && newUrl.isNotEmpty && settings.enableEpg && !epgProvider.hasData)) {
+                  if (newUrl != oldUrl) {
+                    epgProvider.clear();
+                  }
                   final strings = AppStrings.of(context);
 
                   if (newUrl != null && newUrl.isNotEmpty && settings.enableEpg) {
-                    // User-initiated action, show loading state
-                    final success = await epgProvider.loadEpg(newUrl, silent: false);
+                    // User-initiated action, bypass stale cache and show real failure reason if any
+                    final success = await epgProvider.loadEpg(newUrl, silent: false, forceRefresh: true);
+                    if (!mounted) return;
                     if (success) {
                       _showSuccess(context, strings?.epgUrlSavedAndLoaded ?? 'EPG URL saved and loaded successfully');
                     } else {
-                      _showError(context, strings?.epgUrlSavedButFailed ?? 'EPG URL saved but failed to load');
+                      final detail = epgProvider.error;
+                      final baseMsg = strings?.epgUrlSavedButFailed ?? 'EPG URL saved but failed to load';
+                      _showError(context, detail != null && detail.isNotEmpty ? '$baseMsg ($detail)' : baseMsg);
                     }
                   } else if (newUrl == null) {
                     _showSuccess(context, strings?.epgUrlCleared ?? 'EPG URL cleared');
