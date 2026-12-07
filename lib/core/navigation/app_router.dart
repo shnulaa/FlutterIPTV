@@ -42,6 +42,7 @@ class AppRouter {
         return _buildRoute(
           PlayerScreen(
             channelUrl: args?['channelUrl'] ?? '',
+            channelId: args?['channelId'],
             channelName: args?['channelName'] ?? 'Unknown',
             channelLogo: args?['channelLogo'],
             isMultiScreen: args?['isMultiScreen'] ?? false,

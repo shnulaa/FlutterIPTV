@@ -236,6 +236,7 @@ class NativePlayerFragment : Fragment() {
 
     var onCloseListener: (() -> Unit)? = null
     var onEnterMultiScreen: ((Int, Int) -> Unit)? = null
+    var onPlaybackConfirmed: ((Int) -> Unit)? = null
 
     companion object {
         private const val ARG_VIDEO_URL = "video_url"
@@ -1825,6 +1826,7 @@ class NativePlayerFragment : Fragment() {
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         if (isPlaying) {
                             NativeLogger.i(TAG, ">>> 播放成功开始")
+                            if (!isDlnaMode) onPlaybackConfirmed?.invoke(currentIndex)
                             cancelBufferingTimeout()
                             updateStatus("LIVE")
                             scheduleStabilityConfirmation(currentVerificationId)
@@ -2958,8 +2960,6 @@ class NativePlayerFragment : Fragment() {
             }
         )
     }
-
-    fun getCurrentChannelIndex(): Int = currentIndex
 
     override fun onResume() {
         super.onResume()

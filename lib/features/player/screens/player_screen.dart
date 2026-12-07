@@ -27,6 +27,7 @@ import '../../../core/services/service_locator.dart';
 
 class PlayerScreen extends StatefulWidget {
   final String channelUrl;
+  final int? channelId;
   final String channelName;
   final String? channelLogo;
   final bool isMultiScreen; // 是否强制进入分屏模式
@@ -34,6 +35,7 @@ class PlayerScreen extends StatefulWidget {
   const PlayerScreen({
     super.key,
     required this.channelUrl,
+    this.channelId,
     required this.channelName,
     this.channelLogo,
     this.isMultiScreen = false,
@@ -246,7 +248,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         // 获取频道列表
         final channelProvider = context.read<ChannelProvider>();
         // 使用全部频道而不是分页显示的频道
-        final channels = channelProvider.allChannels;
+        final channels = List<Channel>.of(channelProvider.allChannels);
 
         // 设置 providers 用于收藏功能和状态保存
         final favoritesProvider = context.read<FavoritesProvider>();
@@ -278,13 +280,9 @@ class _PlayerScreenState extends State<PlayerScreen>
           currentIndex = 0;
         } else {
           // 正常模式：使用频道列表
-          // Find current channel index
-          for (int i = 0; i < channels.length; i++) {
-            if (channels[i].url == widget.channelUrl) {
-              currentIndex = i;
-              break;
-            }
-          }
+          currentIndex = channels.indexWhere((channel) => widget.channelId != null
+              ? channel.id == widget.channelId
+              : channel.url == widget.channelUrl);
           urls = channels.map((c) => c.url).toList();
           names = channels.map((c) => c.name).toList();
           groups = channels.map((c) => c.groupName ?? '').toList();
@@ -317,6 +315,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         // Launch native player with channel list and callback for when it closes
         final launched = await NativePlayerChannel.launchPlayer(
           url: widget.channelUrl,
+          resumeChannels: channels,
           name: widget.channelName,
           index: currentIndex,
           urls: urls,

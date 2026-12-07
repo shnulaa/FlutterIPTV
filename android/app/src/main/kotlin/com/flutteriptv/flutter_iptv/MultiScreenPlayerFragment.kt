@@ -67,6 +67,7 @@ class MultiScreenPlayerFragment : Fragment() {
     )
 
     private val screenStates = Array(4) { ScreenState() }
+    private val resumeScreens = arrayOfNulls<Pair<Int, Int>>(4)
     private val screenGenerations = LongArray(4) { 0L }
     private val retryRunnables = arrayOfNulls<Runnable>(4)
     private val bufferingWatchdogs = arrayOfNulls<Runnable>(4)
@@ -162,6 +163,7 @@ class MultiScreenPlayerFragment : Fragment() {
 
     var onCloseListener: (() -> Unit)? = null
     var onExitToNormalPlayer: ((Int, Int) -> Unit)? = null
+    var onResumeStateChanged: (() -> Unit)? = null
 
     companion object {
         private const val ARG_INITIAL_CHANNEL_INDEX = "initial_channel_index"
@@ -205,6 +207,7 @@ class MultiScreenPlayerFragment : Fragment() {
 
     fun getScreenState(index: Int): ScreenState? = if (index in 0..3) screenStates[index] else null
     fun getActiveScreenIndex(): Int = activeScreenIndex
+    fun getResumeScreens(): List<Pair<Int, Int>?> = resumeScreens.toList()
     fun getFocusedScreenIndex(): Int = focusedScreenIndex
 
     override fun onCreateView(
@@ -282,6 +285,7 @@ class MultiScreenPlayerFragment : Fragment() {
                     val channelIndex = stateData[0].toIntOrNull() ?: -1
                     val sourceIndex = if (stateData.size >= 4) stateData[3].toIntOrNull() ?: 0 else 0
                     if (channelIndex in channelUrls.indices) {
+                        resumeScreens[i] = channelIndex to sourceIndex
                         playChannelOnScreen(i, channelIndex, sourceIndex, explicitSource = sourceIndex > 0)
                     }
                 }
@@ -427,6 +431,11 @@ class MultiScreenPlayerFragment : Fragment() {
 
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         if (isPlaying) {
+                            val state = screenStates[index]
+                            if (state.channelIndex >= 0 && state.resolvedUrl.isNotEmpty()) {
+                                resumeScreens[index] = state.channelIndex to state.currentSourceIndex
+                                onResumeStateChanged?.invoke()
+                            }
                             cancelBufferingTimeout(index)
                             scheduleStabilityConfirmation(index, screenGenerations[index])
                         }
@@ -868,6 +877,8 @@ class MultiScreenPlayerFragment : Fragment() {
         }
 
         updateScreenOverlay(screenIndex)
+        resumeScreens[screenIndex] = null
+        onResumeStateChanged?.invoke()
     }
 
     private fun setActiveScreen(index: Int) {
@@ -881,6 +892,7 @@ class MultiScreenPlayerFragment : Fragment() {
         applyAudioToScreen(previousActive)
         applyAudioToScreen(activeScreenIndex)
         updateAllScreenOverlays()
+        if (resumeScreens.any { it != null }) onResumeStateChanged?.invoke()
 
         if (isAdded) {
             Toast.makeText(

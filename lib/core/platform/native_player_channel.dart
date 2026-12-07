@@ -1,4 +1,6 @@
 import 'package:flutter/services.dart';
+import '../models/channel.dart';
+import '../models/tv_playback_resume.dart';
 import 'platform_detector.dart';
 import '../services/epg_service.dart';
 import '../../features/favorites/providers/favorites_provider.dart';
@@ -14,6 +16,8 @@ class NativePlayerChannel {
   static Function? _onMultiScreenClosedCallback;
   static int _playerSessionSeq = 0;
   static int _activePlayerSessionId = 0;
+  static int _resumeSessionId = 0;
+  static List<Channel> _resumeChannels = const [];
   static FavoritesProvider? _favoritesProvider;
   static ChannelProvider? _channelProvider;
   static SettingsProvider? _settingsProvider;
@@ -46,17 +50,16 @@ class NativePlayerChannel {
             closedSessionId != _activePlayerSessionId) {
           return null;
         }
-        // 保存单频道播放状态
-        _saveSingleChannelState(call.arguments);
         final callback = _onPlayerClosedCallback;
         _onPlayerClosedCallback = null;
         callback?.call();
       } else if (call.method == 'onMultiScreenClosed') {
         ServiceLocator.log.d('NativePlayerChannel: Multi-screen closed from native');
-        // 保存分屏状态
-        _saveMultiScreenState(call.arguments);
         _onMultiScreenClosedCallback?.call();
         _onMultiScreenClosedCallback = null;
+      } else if (call.method == 'savePlaybackResume') {
+        await _savePlaybackResume(call.arguments);
+        return null;
       } else if (call.method == 'getEpgInfo') {
         // Native player requests EPG info for a channel
         final channelName = call.arguments['channelName'] as String?;
@@ -257,120 +260,35 @@ class NativePlayerChannel {
     }
   }
 
-  /// 保存分屏状态
-  static void _saveMultiScreenState(dynamic arguments) {
-    if (_settingsProvider == null || _channelProvider == null) {
-      ServiceLocator.log.d(
-          'NativePlayerChannel: _saveMultiScreenState - providers not set');
+  static Future<void> _savePlaybackResume(dynamic arguments) async {
+    final settings = _settingsProvider;
+    if (settings == null ||
+        arguments is! Map ||
+        arguments['sessionId'] != _resumeSessionId) {
       return;
     }
 
-    if (arguments == null) {
-      ServiceLocator.log.d('NativePlayerChannel: _saveMultiScreenState - no arguments');
-      return;
-    }
+    final catalog = _resumeChannels;
+    Channel? channelAt(Object? index) =>
+        index is int && index >= 0 && index < catalog.length
+            ? catalog[index]
+            : null;
 
-    try {
-      final Map<dynamic, dynamic> args = arguments as Map<dynamic, dynamic>;
-      final List<dynamic>? screenStates =
-          args['screenStates'] as List<dynamic>?;
-      final List<dynamic>? rawSourceIndexes =
-          args['sourceIndexes'] as List<dynamic>?;
-      final int activeIndex = args['activeIndex'] as int? ?? 0;
-
-      if (screenStates == null) {
-        ServiceLocator.log.d(
-            'NativePlayerChannel: _saveMultiScreenState - no screenStates');
-        return;
+    final screens = arguments['screenStates'];
+    if (screens is List) {
+      final sources = arguments['sourceIndexes'];
+      await settings.saveTvPlaybackResume(TvPlaybackResume.multi(
+        screens.map(channelAt).toList(),
+        sources is List
+            ? sources.map((source) => source is int ? source : 0).toList()
+            : const [],
+        arguments['activeIndex'] as int? ?? 0,
+      ));
+    } else {
+      final channel = channelAt(arguments['channelIndex']);
+      if (channel != null) {
+        await settings.saveTvPlaybackResume(TvPlaybackResume.single(channel));
       }
-
-      // 将频道索引转换为频道ID（使用全量频道列表避免分页越界）
-      final channels = _channelProvider!.allChannels;
-      final List<int?> channelIds = [];
-      final List<int> sourceIndexes = [];
-
-      for (int i = 0; i < screenStates.length; i++) {
-        final state = screenStates[i];
-        if (state == null) {
-          channelIds.add(null);
-          sourceIndexes.add(0);
-        } else {
-          final channelIndex = state as int;
-          if (channelIndex >= 0 && channelIndex < channels.length) {
-            channelIds.add(channels[channelIndex].id);
-            final srcIdx =
-                (rawSourceIndexes != null && i < rawSourceIndexes.length)
-                    ? (rawSourceIndexes[i] as int? ?? 0)
-                    : 0;
-            sourceIndexes.add(srcIdx < 0 ? 0 : srcIdx);
-          } else {
-            channelIds.add(null);
-            sourceIndexes.add(0);
-          }
-        }
-      }
-
-      ServiceLocator.log.d(
-          'NativePlayerChannel: _saveMultiScreenState - channelIds: $channelIds, sourceIndexes: $sourceIndexes, activeIndex: $activeIndex');
-
-      // 保存分屏状态（含源索引）
-      _settingsProvider!.saveLastMultiScreen(
-        channelIds,
-        activeIndex,
-        sourceIndexes: sourceIndexes,
-      );
-    } catch (e) {
-      ServiceLocator.log.d('NativePlayerChannel: _saveMultiScreenState error: $e');
-    }
-  }
-
-  /// 保存单频道播放状态
-  static void _saveSingleChannelState(dynamic arguments) {
-    if (_settingsProvider == null || _channelProvider == null) {
-      ServiceLocator.log.d(
-          'NativePlayerChannel: _saveSingleChannelState - providers not set');
-      return;
-    }
-
-    try {
-      int? channelIndex;
-      bool skipSave = false;
-
-      if (arguments != null && arguments is Map) {
-        channelIndex = arguments['channelIndex'] as int?;
-        skipSave = arguments['skipSave'] as bool? ?? false;
-      }
-
-      // 如果是从分屏退出到单频道播放的，不覆盖分屏状态
-      if (skipSave) {
-        ServiceLocator.log.d(
-            'NativePlayerChannel: _saveSingleChannelState - skipSave=true, keeping multi-screen state');
-        return;
-      }
-
-      if (channelIndex == null || channelIndex < 0) {
-        ServiceLocator.log.d(
-            'NativePlayerChannel: _saveSingleChannelState - no valid channelIndex');
-        return;
-      }
-
-      final channels = _channelProvider!.allChannels;
-      if (channelIndex >= channels.length) {
-        ServiceLocator.log.d(
-            'NativePlayerChannel: _saveSingleChannelState - channelIndex out of range');
-        return;
-      }
-
-      final channelId = channels[channelIndex].id;
-      ServiceLocator.log.d(
-          'NativePlayerChannel: _saveSingleChannelState - channelIndex: $channelIndex, channelId: $channelId');
-
-      if (channelId != null) {
-        // 保存单频道播放状态
-        _settingsProvider!.saveLastSingleChannel(channelId);
-      }
-    } catch (e) {
-      ServiceLocator.log.d('NativePlayerChannel: _saveSingleChannelState error: $e');
     }
   }
 
@@ -392,6 +310,7 @@ class NativePlayerChannel {
   /// Returns true if launched successfully
   static Future<bool> launchPlayer({
     required String url,
+    required List<Channel> resumeChannels,
     String name = '',
     int index = 0,
     List<String>? urls,
@@ -424,6 +343,8 @@ class NativePlayerChannel {
       final sessionId = ++_playerSessionSeq;
       _activePlayerSessionId = sessionId;
       _onPlayerClosedCallback = onClosed;
+      _resumeSessionId = sessionId;
+      _resumeChannels = isDlnaMode ? const [] : List.of(resumeChannels);
 
       final favoriteIndexes = isDlnaMode ? const <int>[] : _getFavoriteIndexes();
       final resolvedFallbackLogos = isDlnaMode
@@ -542,6 +463,7 @@ class NativePlayerChannel {
   /// Returns true if launched successfully
   static Future<bool> launchMultiScreen({
     required List<String> urls,
+    required List<Channel> resumeChannels,
     required List<String> names,
     required List<String> groups,
     List<List<String>>? sources,
@@ -563,6 +485,9 @@ class NativePlayerChannel {
     try {
       init(); // Ensure initialized
       _onMultiScreenClosedCallback = onClosed;
+      final sessionId = ++_playerSessionSeq;
+      _resumeSessionId = sessionId;
+      _resumeChannels = List.of(resumeChannels);
 
       final favoriteIndexes = _getFavoriteIndexes();
       final resolvedFallbackLogos = _resolveFallbackLogos(urls, names, fallbackLogos);
@@ -570,6 +495,7 @@ class NativePlayerChannel {
       ServiceLocator.log.d(
           'NativePlayerChannel: launching multi-screen with ${urls.length} channels, favorites=${favoriteIndexes.length}, initial=$initialChannelIndex, volumeBoost=$volumeBoostDb, defaultScreen=$defaultScreenPosition, restoreActive=$restoreActiveIndex, restoreChannels=$restoreScreenChannels, restoreSources=$restoreScreenSourceIndexes, buffer=$bufferStrength, decodingMode=$decodingMode, showChannelName=$showChannelName, userAgent=$userAgent');
       final result = await _channel.invokeMethod<bool>('launchMultiScreen', {
+        'sessionId': sessionId,
         'urls': urls,
         'names': names,
         'groups': groups,

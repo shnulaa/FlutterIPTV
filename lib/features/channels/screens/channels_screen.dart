@@ -1263,6 +1263,7 @@ class _ChannelsScreenState extends State<ChannelsScreen> with ThrottledStateMixi
                                   // 启动原生分屏播放器，传递初始频道索引和音量增强
                                   await NativePlayerChannel.launchMultiScreen(
                                     urls: urls,
+                                    resumeChannels: channels,
                                     names: names,
                                     groups: groups,
                                     sources: sources,
@@ -1330,6 +1331,7 @@ class _ChannelsScreenState extends State<ChannelsScreen> with ThrottledStateMixi
                                   AppRouter.player,
                                   arguments: {
                                     'channelUrl': channel.url,
+                                    'channelId': channel.id,
                                     'channelName': channel.name,
                                     'channelLogo': channel.logoUrl,
                                   },

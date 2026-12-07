@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import '../../../core/models/tv_playback_resume.dart';
+import '../../../core/platform/platform_detector.dart';
 import '../../../core/services/service_locator.dart';
 import '../../../core/services/log_service.dart';
 import '../../../core/theme/app_theme.dart';
@@ -25,6 +27,7 @@ class SettingsProvider extends ChangeNotifier {
   static const String _keyAutoPlay = 'auto_play';
   static const String _keyRememberLastChannel = 'remember_last_channel';
   static const String _keyLastChannelId = 'last_channel_id';
+  static const String _keyTvPlaybackResume = 'tv_playback_resume';
   static const String _keyLocale = 'locale';
   static const String _keyVolumeNormalization = 'volume_normalization';
   static const String _keyVolumeBoost = 'volume_boost';
@@ -79,6 +82,9 @@ class SettingsProvider extends ChangeNotifier {
   bool _autoPlay = false;
   bool _rememberLastChannel = true;
   int? _lastChannelId;
+  TvPlaybackResume? _tvPlaybackResume;
+  String? _encodedTvPlaybackResume;
+  Future<void> _tvPlaybackResumeWrite = Future<void>.value();
   Locale? _locale;
   bool _volumeNormalization = false;
   int _volumeBoost = 0; // -20 to +20 dB
@@ -127,6 +133,7 @@ class SettingsProvider extends ChangeNotifier {
   bool get autoPlay => _autoPlay;
   bool get rememberLastChannel => _rememberLastChannel;
   int? get lastChannelId => _lastChannelId;
+  TvPlaybackResume? get tvPlaybackResume => _tvPlaybackResume;
   Locale? get locale => _locale;
   bool get volumeNormalization => _volumeNormalization;
   int get volumeBoost => _volumeBoost;
@@ -192,6 +199,8 @@ class SettingsProvider extends ChangeNotifier {
     _autoPlay = prefs.getBool(_keyAutoPlay) ?? false;
     _rememberLastChannel = prefs.getBool(_keyRememberLastChannel) ?? true;
     _lastChannelId = prefs.getInt(_keyLastChannelId);
+    _encodedTvPlaybackResume = prefs.getString(_keyTvPlaybackResume);
+    _tvPlaybackResume = TvPlaybackResume.decode(_encodedTvPlaybackResume);
 
     final localeCode = prefs.getString(_keyLocale);
     if (localeCode != null) {
@@ -502,9 +511,32 @@ class SettingsProvider extends ChangeNotifier {
   }
 
   Future<void> setLastChannelId(int? id) async {
+    if (PlatformDetector.isTV) return;
     _lastChannelId = id;
     await _saveSettings();
     notifyListeners();
+  }
+
+  Future<void> saveTvPlaybackResume(TvPlaybackResume resume) {
+    if (!_rememberLastChannel) return Future<void>.value();
+    final encoded = resume.encode();
+    if (encoded == _encodedTvPlaybackResume) return _tvPlaybackResumeWrite;
+
+    _tvPlaybackResume = resume;
+    _encodedTvPlaybackResume = encoded;
+    _tvPlaybackResumeWrite = _tvPlaybackResumeWrite.then((_) async {
+      try {
+        if (await ServiceLocator.prefs.setString(_keyTvPlaybackResume, encoded)) {
+          return;
+        }
+        throw StateError('Could not write TV playback resume state');
+      } catch (error) {
+        if (_encodedTvPlaybackResume == encoded) _encodedTvPlaybackResume = null;
+        ServiceLocator.log.e('TV playback resume save failed: $error');
+      }
+    });
+    notifyListeners();
+    return _tvPlaybackResumeWrite;
   }
 
   Future<void> setLocale(Locale? locale) async {
@@ -617,6 +649,7 @@ class SettingsProvider extends ChangeNotifier {
 
   /// 保存单频道播放状态
   Future<void> saveLastSingleChannel(int? channelId) async {
+    if (PlatformDetector.isTV) return;
     _lastPlayMode = 'single';
     if (channelId != null) {
       _lastChannelId = channelId;

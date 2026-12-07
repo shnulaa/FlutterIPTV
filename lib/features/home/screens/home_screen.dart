@@ -51,6 +51,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
   final ScrollController _scrollController = ScrollController(); // 添加滚动控制器
   final FocusNode _continueButtonFocusNode = FocusNode(); // 继续观看按钮的焦点节点
   bool _hasTriggeredEmptyChannelLoad = false; // ✅ 标记是否已触发空频道加载，避免重复触发
+  bool _tvAutoPlayAttempted = false;
+
+  bool get _isAndroidTv => PlatformDetector.isAndroid && PlatformDetector.isTV;
 
   @override
   void initState() {
@@ -312,6 +315,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
 
       // 自动播放功能：数据加载完成后延迟500ms自动播放
       if (settingsProvider.autoPlay && mounted) {
+        if (_isAndroidTv) {
+          if (_tvAutoPlayAttempted) return;
+          _tvAutoPlayAttempted = true;
+          Future.delayed(const Duration(milliseconds: 500), () {
+            if (!mounted ||
+                !settingsProvider.autoPlay ||
+                _selectedNavIndex != 0 ||
+                ModalRoute.of(context)?.isCurrent != true) {
+              return;
+            }
+            _continueTvPlayback(channelProvider, settingsProvider);
+          });
+          return;
+        }
         Future.delayed(const Duration(milliseconds: 500), () {
           if (!mounted) return;
 
@@ -738,6 +755,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
     final settingsProvider = context.watch<SettingsProvider>();
     final playlistProvider = context.watch<PlaylistProvider>();
     final activePlaylist = playlistProvider.activePlaylist;
+    final tvResume = _isAndroidTv
+        ? _resolveTvPlayback(provider, settingsProvider)
+        : null;
     Channel? lastChannel;
     final bool isMultiScreenMode = settingsProvider.lastPlayMode == 'multi' &&
         settingsProvider.hasMultiScreenState;
@@ -747,7 +767,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
     // ServiceLocator.log.d(
     //     'HomeScreen: lastMultiScreenChannels=${settingsProvider.lastMultiScreenChannels}');
 
-    if (settingsProvider.rememberLastChannel &&
+    if (_isAndroidTv) {
+      lastChannel = tvResume?.channel;
+    } else if (settingsProvider.rememberLastChannel &&
         settingsProvider.lastChannelId != null) {
       try {
         lastChannel = provider.channels.firstWhere(
@@ -762,6 +784,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
       lastChannel =
           provider.channels.isNotEmpty ? provider.channels.first : null;
     }
+    final canContinue = _isAndroidTv
+        ? tvResume != null
+        : lastChannel != null || isMultiScreenMode;
 
     // 构建播放列表信息
     String playlistInfo = '';
@@ -894,9 +919,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
                   Icons.play_arrow_rounded,
                   continueLabel,
                   true,
-                  (lastChannel != null || isMultiScreenMode)
-                      ? () => _continuePlayback(provider, lastChannel,
-                          isMultiScreenMode, settingsProvider)
+                  canContinue
+                      ? () {
+                          if (_isAndroidTv) {
+                            _continueTvPlayback(provider, settingsProvider);
+                          } else {
+                            _continuePlayback(provider, lastChannel,
+                                isMultiScreenMode, settingsProvider);
+                          }
+                        }
                       : null,
                   focusNode: _continueButtonFocusNode), // 添加焦点节点
               SizedBox(width: isMobile ? 6 : 10),
@@ -936,6 +967,66 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
       // 恢复单频道播放
       ServiceLocator.log.d('恢复单频道播放: ${lastChannel.name}', tag: 'HomeScreen');
       _playChannel(lastChannel);
+    }
+  }
+
+  ({
+    Channel channel,
+    List<int?>? screenIds,
+    List<int> sourceIndexes,
+    int activeIndex,
+  })? _resolveTvPlayback(ChannelProvider provider, SettingsProvider settings) {
+    if (!settings.rememberLastChannel) return null;
+
+    final channels = provider.allChannels;
+    final saved = settings.tvPlaybackResume;
+    final isMultiScreen = saved?.isMultiScreen ?? settings.hasMultiScreenState;
+    final List<Channel?> matches;
+    if (saved != null) {
+      matches = saved.channels.take(4).map((c) => c?.resolve(channels)).toList();
+    } else {
+      final ids = isMultiScreen
+          ? settings.lastMultiScreenChannels.take(4)
+          : [settings.lastChannelId];
+      matches = ids
+          .map((id) => id == null ? null : provider.getChannelById(id))
+          .toList();
+    }
+
+    var activeIndex = saved?.activeIndex ?? settings.activeScreenIndex;
+    if (!isMultiScreen ||
+        activeIndex < 0 ||
+        activeIndex >= matches.length ||
+        matches[activeIndex] == null) {
+      activeIndex = matches.indexWhere((c) => c != null);
+    }
+    if (activeIndex < 0) return null;
+
+    return (
+      channel: matches[activeIndex]!,
+      screenIds: isMultiScreen && settings.enableMultiScreen
+          ? matches.map((c) => c?.id).toList()
+          : null,
+      sourceIndexes: saved?.sourceIndexes ?? settings.lastMultiScreenSourceIndexes,
+      activeIndex: activeIndex,
+    );
+  }
+
+  void _continueTvPlayback(ChannelProvider provider, SettingsProvider settings) {
+    final resume = _resolveTvPlayback(provider, settings);
+    if (resume == null) return;
+
+    final screenIds = resume.screenIds;
+    if (screenIds != null) {
+      _resumeMultiScreen(
+        provider,
+        settings,
+        channelIds: screenIds,
+        sourceIndexes: resume.sourceIndexes,
+        activeScreen: resume.activeIndex,
+      );
+    } else {
+      _playChannel(resume.channel, forceSingleScreen: true);
     }
   }
 
@@ -1023,13 +1114,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
 
   /// 恢复分屏播放
   Future<void> _resumeMultiScreen(
-      ChannelProvider provider, SettingsProvider settingsProvider) async {
+    ChannelProvider provider,
+    SettingsProvider settingsProvider, {
+    List<int?>? channelIds,
+    List<int>? sourceIndexes,
+    int? activeScreen,
+  }) async {
     ServiceLocator.log.i('开始恢复分屏播放', tag: 'HomeScreen');
 
     final channels = provider.allChannels;
-    final multiScreenChannelIds = settingsProvider.lastMultiScreenChannels;
-    final multiScreenSourceIndexes = settingsProvider.lastMultiScreenSourceIndexes;
-    final activeIndex = settingsProvider.activeScreenIndex;
+    final multiScreenChannelIds =
+        channelIds ?? settingsProvider.lastMultiScreenChannels;
+    final multiScreenSourceIndexes =
+        sourceIndexes ?? settingsProvider.lastMultiScreenSourceIndexes;
+    final activeIndex = activeScreen ?? settingsProvider.activeScreenIndex;
 
     ServiceLocator.log.d('分屏频道ID: $multiScreenChannelIds', tag: 'HomeScreen');
     ServiceLocator.log.d('活动屏幕索引: $activeIndex', tag: 'HomeScreen');
@@ -1066,6 +1164,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
 
     // 检查是否是 Android TV，使用原生分屏
     if (PlatformDetector.isTV && PlatformDetector.isAndroid) {
+      if (!foundFirst) return;
       ServiceLocator.log.d('使用 Android TV 原生分屏', tag: 'HomeScreen');
       final urls = channels.map((c) => c.url).toList();
       final names = channels.map((c) => c.name).toList();
@@ -1075,6 +1174,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
 
       await NativePlayerChannel.launchMultiScreen(
         urls: urls,
+        resumeChannels: channels,
         names: names,
         groups: groups,
         sources: sources,
@@ -1410,7 +1510,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
     );
   }
 
-  Future<void> _playChannel(Channel channel) async {
+  Future<void> _playChannel(Channel channel,
+      {bool forceSingleScreen = false}) async {
     ServiceLocator.log
         .i('播放频道: ${channel.name} (ID: ${channel.id})', tag: 'HomeScreen');
     // final startTime = DateTime.now();
@@ -1430,14 +1531,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
     }
 
     // 检查是否启用了分屏模式
-    if (settingsProvider.enableMultiScreen) {
+    if (settingsProvider.enableMultiScreen && !forceSingleScreen) {
       // TV 端使用原生分屏播放器
       if (PlatformDetector.isTV && PlatformDetector.isAndroid) {
         // ✅ 直接使用缓存的所有频道数据
-        final channels = channelProvider.allChannels;
+        final channels = List<Channel>.of(channelProvider.allChannels);
 
         // 找到当前点击频道的索引
-        final clickedIndex = channels.indexWhere((c) => c.url == channel.url);
+        final clickedIndex = channels.indexWhere((c) => c.id == channel.id);
 
         // TV端原生分屏播放器也需要记录观看历史
         if (channel.id != null && channel.playlistId != null) {
@@ -1455,6 +1556,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
         // 启动原生分屏播放器
         await NativePlayerChannel.launchMultiScreen(
           urls: urls,
+          resumeChannels: channels,
           names: names,
           groups: groups,
           sources: sources,
@@ -1503,6 +1605,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
       // 避免重复记录观看历史（PlayerScreen会记录）
       Navigator.pushNamed(context, AppRouter.player, arguments: {
         'channelUrl': channel.url,
+        'channelId': channel.id,
         'channelName': channel.name,
         'channelLogo': channel.logoUrl,
       });

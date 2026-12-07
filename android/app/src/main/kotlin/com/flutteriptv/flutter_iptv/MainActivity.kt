@@ -49,6 +49,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     // 标记是否是从分屏退出到单频道播放（这种情况下单频道退出时不应覆盖分屏状态）
     private var isFromMultiScreen: Boolean = false
+    private var playbackResumeSessionId: Long? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -185,6 +186,8 @@ class MainActivity : FlutterFragmentActivity() {
                             "Launching native player fragment: $name (index=$index/${urls?.size ?: 0}, isDlna=$isDlnaMode, buffer=$bufferStrength, decode=$decodingMode, fallback=$allowSoftwareFallback, boost=${volumeBoostDb}dB)"
                         )
                         try {
+                            playbackResumeSessionId = sessionId.takeUnless { isDlnaMode }
+                            isFromMultiScreen = false
                             showPlayerFragment(
                                 url = url,
                                 name = name,
@@ -285,6 +288,7 @@ class MainActivity : FlutterFragmentActivity() {
                             "Launching multi-screen player with ${urls.size} channels, initial=$initialChannelIndex, boost=${volumeBoostDb}dB, buffer=$bufferStrength, decode=$decodingMode, restoreActive=$restoreActiveIndex"
                         )
                         try {
+                            playbackResumeSessionId = call.argument<Number>("sessionId")?.toLong()
                             showMultiScreenFragment(
                                 initialChannelIndex = initialChannelIndex,
                                 restoreFromLocal = false,
@@ -413,6 +417,7 @@ class MainActivity : FlutterFragmentActivity() {
         enterImmersiveFullscreen()
         playerContainer?.visibility = View.VISIBLE
 
+        val resumeSessionId = playbackResumeSessionId
         playerFragment = NativePlayerFragment.newInstance(
             videoUrl = url,
             channelName = name,
@@ -420,6 +425,14 @@ class MainActivity : FlutterFragmentActivity() {
             isDlnaMode = isDlnaMode,
             initialSourceIndex = initialSourceIndex
         ).apply {
+            onPlaybackConfirmed = { channelIndex ->
+                if (resumeSessionId != null && playerFragment === this && !isFromMultiScreen) {
+                    playerMethodChannel?.invokeMethod(
+                        "savePlaybackResume",
+                        mapOf("sessionId" to resumeSessionId, "channelIndex" to channelIndex)
+                    )
+                }
+            }
             onCloseListener = {
                 runOnUiThread {
                     hidePlayerFragment(expectedSessionId = sessionId)
@@ -453,9 +466,6 @@ class MainActivity : FlutterFragmentActivity() {
         val closingSessionId = activePlayerSessionId
         Log.d(TAG, "hidePlayerFragment: sessionId=$closingSessionId, isFromMultiScreen=$isFromMultiScreen")
 
-        val currentChannelIndex = fragmentToHide.getCurrentChannelIndex()
-        Log.d(TAG, "hidePlayerFragment: currentChannelIndex=$currentChannelIndex")
-
         backPressedCallback.isEnabled = false
 
         fragmentToHide.onCloseListener = null
@@ -469,11 +479,7 @@ class MainActivity : FlutterFragmentActivity() {
 
         playerMethodChannel?.invokeMethod(
             "onPlayerClosed",
-            mapOf(
-                "channelIndex" to currentChannelIndex,
-                "skipSave" to isFromMultiScreen,
-                "sessionId" to closingSessionId
-            )
+            mapOf("sessionId" to closingSessionId)
         )
 
         isFromMultiScreen = false
@@ -537,6 +543,7 @@ class MainActivity : FlutterFragmentActivity() {
             finalRestoreFocusedIndex = -1
         }
 
+        val resumeSessionId = playbackResumeSessionId
         multiScreenFragment = MultiScreenPlayerFragment.newInstance(
             initialChannelIndex = initialChannelIndex,
             initialSourceIndex = initialSourceIndex,
@@ -545,6 +552,20 @@ class MainActivity : FlutterFragmentActivity() {
             restoreScreenStates = savedStatesArrayList,
             overrideActiveWithInitial = restoreFromLocal
         ).apply {
+            onResumeStateChanged = {
+                if (resumeSessionId != null && multiScreenFragment === this) {
+                    val screens = getResumeScreens()
+                    playerMethodChannel?.invokeMethod(
+                        "savePlaybackResume",
+                        mapOf(
+                            "sessionId" to resumeSessionId,
+                            "screenStates" to screens.map { it?.first },
+                            "sourceIndexes" to screens.map { it?.second ?: 0 },
+                            "activeIndex" to getActiveScreenIndex()
+                        )
+                    )
+                }
+            }
             onCloseListener = {
                 runOnUiThread {
                     hideMultiScreenFragment()
@@ -554,26 +575,7 @@ class MainActivity : FlutterFragmentActivity() {
                 runOnUiThread {
                     saveMultiScreenState()
 
-                    val screenStates = mutableListOf<Int?>()
-                    val sourceIndexes = mutableListOf<Int>()
-                    var activeIndex = 0
-                    multiScreenFragment?.let { fragment ->
-                        for (i in 0..3) {
-                            val state = fragment.getScreenState(i)
-                            screenStates.add(state?.channelIndex?.takeIf { it >= 0 })
-                            sourceIndexes.add(state?.currentSourceIndex?.coerceAtLeast(0) ?: 0)
-                        }
-                        activeIndex = fragment.getActiveScreenIndex()
-                    }
-
-                    playerMethodChannel?.invokeMethod(
-                        "onMultiScreenClosed",
-                        mapOf(
-                            "screenStates" to screenStates,
-                            "sourceIndexes" to sourceIndexes,
-                            "activeIndex" to activeIndex
-                        )
-                    )
+                    playerMethodChannel?.invokeMethod("onMultiScreenClosed", null)
 
                     isFromMultiScreen = true
 
@@ -632,16 +634,6 @@ class MainActivity : FlutterFragmentActivity() {
         val fragmentToHide = multiScreenFragment ?: return
         Log.d(TAG, "hideMultiScreenFragment: notifyFlutter=$notifyFlutter")
 
-        val screenStates = mutableListOf<Int?>()
-        val sourceIndexes = mutableListOf<Int>()
-        var activeIndex = 0
-        for (i in 0..3) {
-            val state = fragmentToHide.getScreenState(i)
-            screenStates.add(state?.channelIndex?.takeIf { it >= 0 })
-            sourceIndexes.add(state?.currentSourceIndex?.coerceAtLeast(0) ?: 0)
-        }
-        activeIndex = fragmentToHide.getActiveScreenIndex()
-
         backPressedCallback.isEnabled = false
 
         supportFragmentManager.beginTransaction()
@@ -654,14 +646,7 @@ class MainActivity : FlutterFragmentActivity() {
         }
 
         if (notifyFlutter) {
-            playerMethodChannel?.invokeMethod(
-                "onMultiScreenClosed",
-                mapOf(
-                    "screenStates" to screenStates,
-                    "sourceIndexes" to sourceIndexes,
-                    "activeIndex" to activeIndex
-                )
-            )
+            playerMethodChannel?.invokeMethod("onMultiScreenClosed", null)
         }
     }
 

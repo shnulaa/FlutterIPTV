@@ -791,6 +791,7 @@ class _SearchScreenState extends State<SearchScreen> {
                           // 启动原生分屏播放器
                           NativePlayerChannel.launchMultiScreen(
                             urls: urls,
+                            resumeChannels: channels,
                             names: names,
                             groups: groups,
                             sources: sources,
@@ -836,6 +837,7 @@ class _SearchScreenState extends State<SearchScreen> {
                           AppRouter.player,
                           arguments: {
                             'channelUrl': channel.url,
+                            'channelId': channel.id,
                             'channelName': channel.name,
                             'channelLogo': channel.logoUrl,
                           },

@@ -69,6 +69,7 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
         // 启动原生分屏播放器
         NativePlayerChannel.launchMultiScreen(
           urls: urls,
+          resumeChannels: channels,
           names: names,
           groups: groups,
           sources: sources,
@@ -107,6 +108,7 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
     } else {
       Navigator.pushNamed(context, AppRouter.player, arguments: {
         'channelUrl': channel.url,
+        'channelId': channel.id,
         'channelName': channel.name,
         'channelLogo': channel.logoUrl,
       });
