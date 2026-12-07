@@ -61,6 +61,7 @@ class PlayerProvider extends ChangeNotifier {
   String? _requestedUrl;
   Future<void> _pendingStop = Future<void>.value();
   Timer? _retryTimer;
+  Timer? _startupTimer;
   Timer? _fallbackTimer;
   Timer? _stablePlaybackTimer;
   bool _isSoftwareDecoding = false;
@@ -167,6 +168,7 @@ class PlayerProvider extends ChangeNotifier {
     if (_retryTimer != null || _errorDisplayed || _state == PlayerState.error) {
       return;
     }
+    _startupTimer?.cancel();
 
     final channel = _currentChannel;
     if (channel != null && _retryCount < _maxRetries) {
@@ -541,6 +543,7 @@ class PlayerProvider extends ChangeNotifier {
     }
 
     _state = nextState;
+    if (nextState == PlayerState.playing) _startupTimer?.cancel();
     _refreshDebugInfo(player);
     if (nextState != PlayerState.playing) {
       _stablePlaybackTimer?.cancel();
@@ -697,6 +700,7 @@ class PlayerProvider extends ChangeNotifier {
     _streamRequest = null;
     _retryTimer?.cancel();
     _retryTimer = null;
+    _startupTimer?.cancel();
     _fallbackTimer?.cancel();
     _stablePlaybackTimer?.cancel();
   }
@@ -735,25 +739,30 @@ class PlayerProvider extends ChangeNotifier {
     if (_useNativePlayer) return true;
     final player = _mediaKitPlayer!;
     _requestedUrl = url;
+    _startupTimer = Timer(const Duration(seconds: 15), () {
+      if (_isCurrent(request) && isLoading) {
+        _setError('Playback startup timed out');
+      }
+    });
+
+    bool canOpen() => _isCurrent(request) &&
+        _retryTimer == null &&
+        !_errorDisplayed &&
+        _state != PlayerState.error;
 
     try {
       final realUrl = await _resolveUrl(url);
-      if (!_isCurrent(request)) return false;
+      if (!canOpen()) return false;
       await _pendingStop;
-      if (!_isCurrent(request)) return false;
+      if (!canOpen()) return false;
 
       _streamRequest = request;
       await player.open(_createMedia(realUrl));
-      if (!_isCurrent(request) ||
-          _retryTimer != null ||
-          _errorDisplayed ||
-          _state == PlayerState.error) {
-        return false;
-      }
+      if (!canOpen()) return false;
 
       if (_playbackSpeed != player.state.rate) {
         await player.setRate(_playbackSpeed);
-        if (!_isCurrent(request) || _retryTimer != null) return false;
+        if (!canOpen()) return false;
       }
       if (_syncPlayerState(player)) notifyListeners();
       return _isCurrent(request);

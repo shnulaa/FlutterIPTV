@@ -24,6 +24,7 @@
     <string name="favorites_category">★ Favorites</string>
     <string name="channel_not_found">Channel %d not found</string>
     <string name="quick_menu_title">Quick Settings</string>
+    <string name="quick_menu_programme_timeline">Programme timeline</string>
     <string name="quick_menu_source">Switch Source</string>
     <string name="quick_menu_single_source">Single</string>
     <string name="quick_menu_aspect_ratio">Aspect Ratio</string>

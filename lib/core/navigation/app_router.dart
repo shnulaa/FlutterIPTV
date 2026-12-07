@@ -48,6 +48,7 @@ class AppRouter {
             channelLogo: args?['channelLogo'],
             isMultiScreen: args?['isMultiScreen'],
             isCatchup: args?['isCatchup'] ?? false,
+            initialSourceIndex: args?['initialSourceIndex'] ?? 0,
           ),
           settings,
         );

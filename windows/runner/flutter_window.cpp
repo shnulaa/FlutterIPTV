@@ -96,7 +96,10 @@ bool FlutterWindow::OnCreate() {
           &flutter::StandardMethodCodec::GetInstance());
   window_channel_->SetMethodCallHandler(
       [this](const auto& call, auto result) {
-        if (call.method_name() == "placeMiniWindow") {
+        if (call.method_name() == "closeWindow") {
+          result->Success(flutter::EncodableValue(
+              PostMessageW(GetHandle(), WM_CLOSE, 0, 0) != FALSE));
+        } else if (call.method_name() == "placeMiniWindow") {
           result->Success(flutter::EncodableValue(PlaceMiniWindow(GetHandle())));
         } else if (call.method_name() == "prepareMiniWindow") {
           result->Success(ReadWindowBounds(GetHandle()));
@@ -143,6 +146,12 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_SYSCOMMAND && (wparam & 0xFFF0) == SC_CLOSE &&
+      playback_fullscreen_.enabled()) {
+    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    return 0;
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

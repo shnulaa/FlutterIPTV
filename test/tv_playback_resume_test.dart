@@ -88,6 +88,45 @@ void main() {
     expect(saved.channels.single!.resolve(channels), same(refreshedChannel));
   });
 
+  test('native shortcut resolves the active channel and source only', () async {
+    await ServiceLocator.initPrefs();
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const bridge = MethodChannel('com.flutteriptv/native_player');
+    final sessions = <int>[];
+    messenger.setMockMethodCallHandler(bridge, (call) async {
+      sessions.add(call.arguments['sessionId'] as int);
+      expect(call.arguments['showProgrammeTimeline'], isTrue);
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(bridge, null));
+    final liveChannel =
+        channel(id: 2).addSource('https://example.com/backup.m3u8');
+    final selected = <Channel?>[];
+    for (var index = 0; index < 2; index++) {
+      await NativePlayerChannel.launchPlayer(
+        url: liveChannel.url,
+        resumeChannels: [channel(id: 1), liveChannel],
+        onClosed: selected.add,
+      );
+    }
+
+    Future<void> openTimeline(int sessionId) => messenger.handlePlatformMessage(
+          bridge.name,
+          bridge.codec.encodeMethodCall(MethodCall('onPlayerClosed', {
+            'sessionId': sessionId,
+            'programmeChannelIndex': 1,
+            'programmeSourceIndex': 1,
+          })),
+          (_) {},
+        );
+    await openTimeline(sessions.first);
+    expect(selected, isEmpty);
+    await openTimeline(sessions.last);
+    expect(selected.single?.id, liveChannel.id);
+    expect(selected.single?.currentUrl, liveChannel.sources[1]);
+  });
+
   test('preserves screen positions, empty slots, active screen and sources',
       () {
     final saved = TvPlaybackResume.decode(

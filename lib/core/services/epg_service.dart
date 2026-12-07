@@ -356,25 +356,20 @@ class EpgService {
     }
     _activeClient = client;
 
-    try {
-      final request = await client
-          .getUrl(uri)
-          .timeout(const Duration(seconds: 15));
+    Future<({int statusCode, List<int> bytes, String? error})> download() async {
+      final request = await client.getUrl(uri);
       request.followRedirects = true;
       request.maxRedirects = 6;
       request.headers.set(HttpHeaders.userAgentHeader, userAgent);
       request.headers.set(HttpHeaders.acceptHeader, 'application/xml, text/xml, application/gzip, */*');
 
-      final response =
-          await request.close().timeout(const Duration(seconds: 25));
+      final response = await request.close();
 
       if (expectedGen != _loadGeneration) {
-        await response.drain<void>().catchError((_) {});
         return (statusCode: -1, bytes: const <int>[], error: '已取消旧请求');
       }
 
       if (response.statusCode != 200) {
-        await response.drain<void>().catchError((_) {});
         return (
           statusCode: response.statusCode,
           bytes: const <int>[],
@@ -383,14 +378,17 @@ class EpgService {
       }
 
       final builder = BytesBuilder(copy: false);
-      await for (final chunk
-          in response.timeout(const Duration(seconds: 45))) {
+      await for (final chunk in response) {
         if (expectedGen != _loadGeneration) {
           return (statusCode: -1, bytes: const <int>[], error: '已取消旧请求');
         }
         builder.add(chunk);
       }
       return (statusCode: 200, bytes: builder.takeBytes(), error: null);
+    }
+
+    try {
+      return await download().timeout(const Duration(seconds: 15));
     } on TimeoutException {
       return (statusCode: 0, bytes: const <int>[], error: '请求超时');
     } on TlsException catch (e) {

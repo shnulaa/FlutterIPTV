@@ -10,7 +10,6 @@ typedef _WindowState = ({
   bool pluginFullscreen,
   bool maximized,
   bool pinned,
-  bool skipTaskbar,
 });
 
 class WindowsPipChannel {
@@ -27,6 +26,18 @@ class WindowsPipChannel {
   static bool get isFullscreen => fullscreenNotifier.value;
   static bool get isPinned => _isPinned;
   static bool get isSupported => !kIsWeb && Platform.isWindows;
+
+  static Future<void> closeWindow() async {
+    if (!isSupported) return;
+    try {
+      if (await _channel.invokeMethod<bool>('closeWindow') == true) return;
+    } on PlatformException catch (error) {
+      ServiceLocator.log.w('Close Windows playback window: $error');
+    } on MissingPluginException {
+      // Older runners can still handle the standard window-manager request.
+    }
+    await windowManager.close();
+  }
 
   static Future<bool> _isNativeFullscreen() async {
     return await _channel.invokeMethod<bool>('isPlaybackFullscreen') ?? false;
@@ -83,7 +94,6 @@ class WindowsPipChannel {
       pluginFullscreen: await windowManager.isFullScreen(),
       maximized: await windowManager.isMaximized(),
       pinned: await windowManager.isAlwaysOnTop(),
-      skipTaskbar: await windowManager.isSkipTaskbar(),
     );
     _savedState = state;
     try {
@@ -99,7 +109,6 @@ class WindowsPipChannel {
           pluginFullscreen: state.pluginFullscreen,
           maximized: await windowManager.isMaximized(),
           pinned: state.pinned,
-          skipTaskbar: state.skipTaskbar,
         );
         _savedState = state;
       }
@@ -113,7 +122,6 @@ class WindowsPipChannel {
         throw StateError('Could not position the mini player');
       }
       await windowManager.setAlwaysOnTop(true);
-      await windowManager.setSkipTaskbar(true);
       _isPinned = true;
       pipModeNotifier.value = true;
       return true;
@@ -152,7 +160,6 @@ class WindowsPipChannel {
     }
 
     await attempt(() => windowManager.setAlwaysOnTop(state.pinned));
-    await attempt(() => windowManager.setSkipTaskbar(state.skipTaskbar));
     await attempt(() => windowManager.setMinimumSize(const Size(360, 600)));
     await attempt(() async {
       final bounds = _savedBounds;

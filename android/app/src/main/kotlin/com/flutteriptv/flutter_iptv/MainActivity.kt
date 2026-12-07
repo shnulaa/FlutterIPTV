@@ -151,6 +151,7 @@ class MainActivity : FlutterFragmentActivity() {
                     val favoriteIndexes = call.argument<List<Int>>("favoriteIndexes")
                     val isDlnaMode = call.argument<Boolean>("isDlnaMode") ?: false
                     val isCatchup = call.argument<Boolean>("isCatchup") ?: false
+                    val showProgrammeTimeline = call.argument<Boolean>("showProgrammeTimeline") ?: false
                     val standalone = isDlnaMode || isCatchup
                     val bufferStrength = call.argument<String>("bufferStrength") ?: "fast"
                     val showFps = call.argument<Boolean>("showFps") ?: true
@@ -210,6 +211,7 @@ class MainActivity : FlutterFragmentActivity() {
                                 index = index,
                                 isDlnaMode = isDlnaMode,
                                 isCatchup = isCatchup,
+                                showProgrammeTimeline = showProgrammeTimeline,
                                 initialSourceIndex = initialSourceIndex,
                                 sessionId = sessionId
                             )
@@ -419,6 +421,7 @@ class MainActivity : FlutterFragmentActivity() {
         index: Int,
         isDlnaMode: Boolean = false,
         isCatchup: Boolean = false,
+        showProgrammeTimeline: Boolean = false,
         initialSourceIndex: Int = 0,
         sessionId: Long = activePlayerSessionId + 1L
     ) {
@@ -457,6 +460,15 @@ class MainActivity : FlutterFragmentActivity() {
                     hidePlayerFragment(expectedSessionId = sessionId)
                 }
             }
+            if (showProgrammeTimeline && !isDlnaMode && !isCatchup) {
+                onOpenProgrammeTimeline = { channelIndex, sourceIndex ->
+                    hidePlayerFragment(
+                        expectedSessionId = sessionId,
+                        programmeChannelIndex = channelIndex,
+                        programmeSourceIndex = sourceIndex
+                    )
+                }
+            }
             onEnterMultiScreen = { channelIndex, sourceIndex ->
                 runOnUiThread {
                     if (!isCatchup && TvPlayerSessionStore.urls.isNotEmpty() && TvPlayerSessionStore.names.isNotEmpty()) {
@@ -476,7 +488,11 @@ class MainActivity : FlutterFragmentActivity() {
             .commitAllowingStateLoss()
     }
 
-    private fun hidePlayerFragment(expectedSessionId: Long? = null) {
+    private fun hidePlayerFragment(
+        expectedSessionId: Long? = null,
+        programmeChannelIndex: Int? = null,
+        programmeSourceIndex: Int? = null
+    ) {
         if (expectedSessionId != null && expectedSessionId != activePlayerSessionId) {
             Log.d(TAG, "hidePlayerFragment: ignoring stale session $expectedSessionId (active=$activePlayerSessionId)")
             return
@@ -488,6 +504,7 @@ class MainActivity : FlutterFragmentActivity() {
         backPressedCallback.isEnabled = false
 
         fragmentToHide.onCloseListener = null
+        fragmentToHide.onOpenProgrammeTimeline = null
         supportFragmentManager.beginTransaction()
             .remove(fragmentToHide)
             .commitAllowingStateLoss()
@@ -498,7 +515,11 @@ class MainActivity : FlutterFragmentActivity() {
 
         playerMethodChannel?.invokeMethod(
             "onPlayerClosed",
-            mapOf("sessionId" to closingSessionId)
+            mapOf(
+                "sessionId" to closingSessionId,
+                "programmeChannelIndex" to programmeChannelIndex,
+                "programmeSourceIndex" to programmeSourceIndex
+            )
         )
 
         isFromMultiScreen = false

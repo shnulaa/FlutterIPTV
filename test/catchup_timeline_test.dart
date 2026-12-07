@@ -127,12 +127,65 @@ segment.ts
     await tester.pumpWidget(const SizedBox.shrink());
     provider.dispose();
   });
+
+  testWidgets('phone timeline stops spinning when the background guide fails',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.runAsync(ServiceLocator.initPrefs);
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final provider = _FixtureGuide(const [], isLoading: true);
+    try {
+      await tester.pumpWidget(MaterialApp(
+        localizationsDelegates: const [AppStrings.delegate],
+        home: ChangeNotifierProvider<EpgProvider>.value(
+          value: provider,
+          child: EpgScreen(
+            channel: Channel(
+              playlistId: 1,
+              name: 'CCTV5',
+              url: 'https://example.com/live.m3u8',
+            ),
+          ),
+        ),
+      ));
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+      provider.failLoad();
+      await tester.pump();
+
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(
+        find.text(
+            'Could not load the programme guide. Live playback is still available.'),
+        findsOneWidget,
+      );
+      final liveButton = find.ancestor(
+        of: find.text('Watch live'),
+        matching: find.byWidgetPredicate((widget) => widget is FilledButton),
+      );
+      expect(tester.widget<FilledButton>(liveButton).onPressed, isNotNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      provider.dispose();
+    }
+  });
 }
 
 class _FixtureGuide extends EpgProvider {
-  _FixtureGuide(this.programmes);
+  _FixtureGuide(this.programmes, {this.isLoading = false});
 
   final List<EpgProgram> programmes;
+  @override
+  bool isLoading;
+  @override
+  String? error;
+
+  void failLoad() {
+    isLoading = false;
+    error = 'HTTP 404';
+    notifyListeners();
+  }
 
   @override
   List<EpgProgram> getProgramsInRange(

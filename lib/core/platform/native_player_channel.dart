@@ -12,7 +12,7 @@ import '../services/service_locator.dart';
 class NativePlayerChannel {
   static const _channel = MethodChannel('com.flutteriptv/native_player');
   static bool _initialized = false;
-  static Function? _onPlayerClosedCallback;
+  static void Function(Channel?)? _onPlayerClosedCallback;
   static Function? _onMultiScreenClosedCallback;
   static int _playerSessionSeq = 0;
   static int _activePlayerSessionId = 0;
@@ -52,7 +52,21 @@ class NativePlayerChannel {
         }
         final callback = _onPlayerClosedCallback;
         _onPlayerClosedCallback = null;
-        callback?.call();
+        Channel? programmeChannel;
+        if (closedSessionId == _resumeSessionId && call.arguments is Map) {
+          final index = call.arguments['programmeChannelIndex'];
+          if (index is int && index >= 0 && index < _resumeChannels.length) {
+            final channel = _resumeChannels[index];
+            final source = call.arguments['programmeSourceIndex'];
+            programmeChannel = channel.copyWith(
+              currentSourceIndex: source is int && source >= 0 &&
+                      source < channel.sourceCount
+                  ? source
+                  : 0,
+            );
+          }
+        }
+        callback?.call(programmeChannel);
       } else if (call.method == 'onMultiScreenClosed') {
         ServiceLocator.log.d('NativePlayerChannel: Multi-screen closed from native');
         _onMultiScreenClosedCallback?.call();
@@ -337,7 +351,7 @@ class NativePlayerChannel {
     String decodingMode = 'auto', // 解码模式：auto, hardware, software
     bool allowSoftwareFallback = true, // 是否允许软解回退
     int initialSourceIndex = 0, // 初始源索引
-    Function? onClosed,
+    void Function(Channel?)? onClosed,
   }) async {
     try {
       init(); // Ensure initialized
@@ -370,6 +384,7 @@ class NativePlayerChannel {
         'favoriteIndexes': favoriteIndexes, // 传递收藏频道索引（用于在播放器分类栏置顶显示）
         'isDlnaMode': isDlnaMode,
         'isCatchup': isCatchup,
+        'showProgrammeTimeline': _resumeChannels.isNotEmpty && onClosed != null,
         'bufferStrength': bufferStrength,
         'showFps': showFps,
         'showClock': showClock,

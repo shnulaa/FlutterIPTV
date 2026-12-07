@@ -10,6 +10,7 @@ class CatchupService {
   }
 
   static const _timeout = Duration(seconds: 5);
+  static const _lookupTimeout = Duration(seconds: 10);
   static const _manifestLimit = 1024 * 1024;
   final _client = HttpClient();
   bool _closed = false;
@@ -33,7 +34,20 @@ class CatchupService {
     Iterable<Uri> candidates,
     DateTime requestedStart, {
     String? userAgent,
-  }) async {
+  }) =>
+      _findArchive(candidates, requestedStart, userAgent).timeout(
+        _lookupTimeout,
+        onTimeout: () {
+          close();
+          return null;
+        },
+      );
+
+  Future<Uri?> _findArchive(
+    Iterable<Uri> candidates,
+    DateTime requestedStart,
+    String? userAgent,
+  ) async {
     for (final uri in candidates) {
       if (_closed) return null;
       try {
@@ -51,7 +65,8 @@ class CatchupService {
     String? userAgent, {
     bool allowVariant = true,
   }) async {
-    if (uri.scheme != 'http' && uri.scheme != 'https') return false;
+    if (_closed || (uri.scheme != 'http' && uri.scheme != 'https'))
+      return false;
     final request = await _client.getUrl(uri).timeout(_timeout);
     if (userAgent != null && userAgent.isNotEmpty) {
       request.headers.set(HttpHeaders.userAgentHeader, userAgent);

@@ -17,6 +17,7 @@ import 'core/services/disclaimer_service.dart';
 import 'core/services/native_log_channel.dart';
 import 'core/platform/native_player_channel.dart';
 import 'core/platform/platform_detector.dart';
+import 'core/platform/windows_pip_channel.dart';
 import 'core/widgets/channel_logo_widget.dart';
 import 'core/screens/disclaimer_screen.dart';
 import 'core/screens/loading_screen.dart';
@@ -87,6 +88,7 @@ void main() async {
         backgroundColor: Colors.black,
         titleBarStyle: TitleBarStyle.hidden,
         windowButtonVisibility: false,
+        skipTaskbar: false,
       );
 
       await windowManager.waitUntilReadyToShow(windowOptions, () async {
@@ -494,7 +496,7 @@ class _DlnaAwareAppState extends State<_DlnaAwareApp> with WindowListener {
     } catch (e) {
       // 忽略错误
     }
-    await windowManager.destroy();
+    // WM_CLOSE also allows the native window to close if Dart cleanup stalls.
   }
 
   void _setupDlnaCallbacks() {
@@ -765,11 +767,26 @@ class _DlnaAwareAppState extends State<_DlnaAwareApp> with WindowListener {
                 textScaler: const TextScaler.linear(1.0),
               ),
               child: Platform.isWindows
-                  ? Stack(
-                      children: [
-                        child!,
-                        const WindowTitleBar(),
-                      ],
+                  ? ListenableBuilder(
+                      listenable: Listenable.merge([
+                        WindowsPipChannel.pipModeNotifier,
+                        WindowsPipChannel.fullscreenNotifier,
+                      ]),
+                      child: child,
+                      builder: (context, content) => Stack(
+                        children: [
+                          Padding(
+                            padding: EdgeInsets.only(
+                              top: WindowsPipChannel.isFullscreen ||
+                                      WindowsPipChannel.isInPipMode
+                                  ? 0
+                                  : WindowTitleBar.height,
+                            ),
+                            child: content!,
+                          ),
+                          const WindowTitleBar(),
+                        ],
+                      ),
                     )
                   : child!,
             );

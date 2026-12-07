@@ -237,6 +237,7 @@ class NativePlayerFragment : Fragment() {
     private var lastSpeedUpdateTime = 0L
 
     var onCloseListener: (() -> Unit)? = null
+    var onOpenProgrammeTimeline: ((Int, Int) -> Unit)? = null
     var onEnterMultiScreen: ((Int, Int) -> Unit)? = null
     var onPlaybackConfirmed: ((Int) -> Unit)? = null
 
@@ -806,6 +807,19 @@ class NativePlayerFragment : Fragment() {
                 quickMenuSubtitle.visibility = if (currentName.isNotEmpty()) View.VISIBLE else View.GONE
 
                 val items = mutableListOf<QuickMenuItem>()
+                val openProgrammeTimeline = onOpenProgrammeTimeline
+                if (openProgrammeTimeline != null && currentIndex in channelUrls.indices) {
+                    items.add(
+                        QuickMenuItem(
+                            title = getString(R.string.quick_menu_programme_timeline),
+                            value = "",
+                            onClick = {
+                                hideQuickMenu()
+                                openProgrammeTimeline(currentIndex, currentSourceIndex)
+                            }
+                        )
+                    )
+                }
                 val sourceVal = if (sources.size > 1) {
                     getString(R.string.source_indicator, currentSourceIndex + 1, sources.size)
                 } else {

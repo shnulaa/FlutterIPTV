@@ -449,6 +449,24 @@ void main() {
     }
   });
 
+  testWidgets('direct playback leaves loading if startup produces no media',
+      (tester) async {
+    final backend = _FakePlayer(readyOnOpen: false);
+    final provider = PlayerProvider.withPlayer(
+      Player(platformPlayer: backend),
+      resolveUrl: (url) async => url,
+    );
+    try {
+      await provider.playUrl('https://example.com/archive.m3u8');
+      expect(provider.isLoading, isTrue);
+      await tester.pump(const Duration(seconds: 15));
+      expect(provider.isLoading, isFalse);
+      expect(provider.error, 'Playback startup timed out');
+    } finally {
+      provider.dispose();
+    }
+  });
+
   testWidgets(
       'a live stream can recover after EOF without an old page stopping it',
       (tester) async {
@@ -491,7 +509,7 @@ void main() {
     messenger.setMockMethodCallHandler(window, (call) async {
       calls.add(call);
       return switch (call.method) {
-        'isFullScreen' || 'isSkipTaskbar' => true,
+        'isFullScreen' => true,
         'isMaximized' || 'isAlwaysOnTop' => false,
         'getBounds' => {
             'x': -1200.0,
@@ -534,6 +552,7 @@ void main() {
         calls.where((call) => call.method == 'setFullScreen');
     expect(
         fullscreenCalls.single.arguments, containsPair('isFullScreen', false));
+    expect(calls.map((call) => call.method), isNot(contains('setSkipTaskbar')));
   }, skip: !Platform.isWindows);
 
   test(
@@ -600,7 +619,6 @@ void main() {
         windowCalls,
         containsAllInOrder([
           'setAlwaysOnTop',
-          'setSkipTaskbar',
           'setMinimumSize',
         ]));
     expect(await WindowsPipChannel.exitPipMode(), isTrue);
@@ -612,12 +630,18 @@ void main() {
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     const window = MethodChannel('window_manager');
+    const native = MethodChannel('com.flutteriptv/window');
     final actions = <String>[];
     messenger.setMockMethodCallHandler(window, (call) async {
       actions.add(call.method);
       return call.method == 'isMaximized' ? false : null;
     });
+    messenger.setMockMethodCallHandler(native, (call) async {
+      actions.add(call.method);
+      return true;
+    });
     addTearDown(() => messenger.setMockMethodCallHandler(window, null));
+    addTearDown(() => messenger.setMockMethodCallHandler(native, null));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.binding.setSurfaceSize(const Size(230, 270));
     await tester.pumpWidget(const MaterialApp(
@@ -640,6 +664,9 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byTooltip('Restore window'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(actions, contains('closeWindow'));
     expect(tester.takeException(), isNull);
   }, skip: !Platform.isWindows);
 }

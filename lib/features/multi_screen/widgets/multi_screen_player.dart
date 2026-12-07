@@ -157,10 +157,7 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
                         ),
                         const SizedBox(width: 4),
                         GestureDetector(
-                          onTap: () {
-                            WindowsPipChannel.exitPipMode(restoreFullscreen: false);
-                            widget.onBack?.call();
-                          },
+                          onTap: WindowsPipChannel.closeWindow,
                           child: Container(
                             padding: const EdgeInsets.all(4),
                             decoration: BoxDecoration(

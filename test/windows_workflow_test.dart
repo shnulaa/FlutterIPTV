@@ -143,6 +143,27 @@ void main() {
     }
   });
 
+  test('a failed background EPG load notifies listeners that loading ended',
+      () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final provider = EpgProvider();
+    addTearDown(provider.dispose);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) {
+      request.response.statusCode = HttpStatus.notFound;
+      request.response.close();
+    });
+    final notifications = <bool>[];
+    provider.addListener(() => notifications.add(provider.isLoading));
+
+    expect(
+      await provider.loadEpg('http://127.0.0.1:${server.port}/missing.xml'),
+      isFalse,
+    );
+    expect(notifications, [false]);
+    expect(provider.error, contains('404'));
+  });
+
   test(
       'same playlist refresh shares work and separate lists keep their EPG URL',
       () async {

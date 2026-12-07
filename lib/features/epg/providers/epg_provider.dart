@@ -173,7 +173,7 @@ class EpgProvider extends ChangeNotifier {
         _loadingUrl = null;
         _activeLoadCompleter = null;
 
-        if (success || !silent) notifyListeners();
+        notifyListeners();
 
         if (epoch == _loadEpoch) _runPendingLoad();
       }

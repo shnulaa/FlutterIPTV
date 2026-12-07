@@ -24,6 +24,7 @@
     <string name="favorites_category">★ 我的收藏</string>
     <string name="channel_not_found">频道 %d 不存在</string>
     <string name="quick_menu_title">快捷设置</string>
+    <string name="quick_menu_programme_timeline">节目时间线</string>
     <string name="quick_menu_source">切换线路</string>
     <string name="quick_menu_single_source">单线路</string>
     <string name="quick_menu_aspect_ratio">画面比例</string>

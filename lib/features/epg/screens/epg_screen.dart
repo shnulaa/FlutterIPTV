@@ -45,7 +45,9 @@ class _EpgScreenState extends State<EpgScreen> {
   }
 
   void _selectDay(DateTime day, {bool jumpToNow = false}) {
+    _lookup?.close();
     setState(() {
+      _lookup = null;
       _day = day;
       _jumpToNow = jumpToNow;
     });
@@ -61,6 +63,7 @@ class _EpgScreenState extends State<EpgScreen> {
       'channelLogo': channel.logoUrl,
       'isMultiScreen': false,
       'isCatchup': archive != null,
+      'initialSourceIndex': archive == null ? channel.currentSourceIndex : 0,
     });
   }
 
@@ -70,6 +73,7 @@ class _EpgScreenState extends State<EpgScreen> {
     setState(() => _lookup = service);
     final userAgent = context.read<SettingsProvider>().userAgent;
     Uri? archive;
+    var sameLookup = false;
     try {
       archive = await service.findArchive(
         CatchupService.urlsFor(
@@ -79,9 +83,11 @@ class _EpgScreenState extends State<EpgScreen> {
       );
     } finally {
       service.close();
-      if (mounted) setState(() => _lookup = null);
+      sameLookup = mounted && identical(_lookup, service);
+      if (sameLookup) setState(() => _lookup = null);
     }
-    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    if (!sameLookup || !mounted || ModalRoute.of(context)?.isCurrent != true)
+      return;
     if (archive == null) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(AppStrings.of(context)!.timelineNoArchive),
@@ -206,7 +212,12 @@ class _EpgScreenState extends State<EpgScreen> {
                       ? Center(
                           child: epg.isLoading
                               ? const CircularProgressIndicator()
-                              : Text(strings.timelineNoProgrammes),
+                              : Text(
+                                  epg.error == null
+                                      ? strings.timelineNoProgrammes
+                                      : strings.timelineGuideLoadFailed,
+                                  textAlign: TextAlign.center,
+                                ),
                         )
                       : Scrollbar(
                           controller: _scroll,

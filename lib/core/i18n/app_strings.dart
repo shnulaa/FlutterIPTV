@@ -71,6 +71,7 @@ class AppStrings {
   String get timelineStartOver => _localizedValues['timelineStartOver']!;
   String get timelineNoProgrammes => _localizedValues['timelineNoProgrammes']!;
   String get timelineNoArchive => _localizedValues['timelineNoArchive']!;
+  String get timelineGuideLoadFailed => _localizedValues['timelineGuideLoadFailed']!;
   String get playback => _localizedValues['playback']!;
   String get launchOnBoot => _localizedValues['launchOnBoot']!;
   String get launchOnBootSubtitle => _localizedValues['launchOnBootSubtitle']!;
@@ -747,6 +748,7 @@ class _AppStringsDelegate extends LocalizationsDelegate<AppStrings> {
     'timelineStartOver': '从头看',
     'timelineNoProgrammes': '这一天暂无节目单。',
     'timelineNoArchive': '播放源没有返回这个时段的回看视频。',
+    'timelineGuideLoadFailed': '节目单加载失败。你仍然可以观看直播。',
     'playback': '播放',
     'launchOnBoot': '开机时打开应用',
     'launchOnBootSubtitle': '电视整机启动后尝试打开 Lotus IPTV，是否生效取决于设备系统',
@@ -1335,6 +1337,7 @@ class _AppStringsDelegate extends LocalizationsDelegate<AppStrings> {
     'timelineStartOver': 'Start over',
     'timelineNoProgrammes': 'No programmes listed for this day.',
     'timelineNoArchive': 'This source did not return an archive for that time.',
+    'timelineGuideLoadFailed': 'Could not load the programme guide. Live playback is still available.',
     'playback': 'Playback',
     'launchOnBoot': 'Open app on TV boot',
     'launchOnBootSubtitle':

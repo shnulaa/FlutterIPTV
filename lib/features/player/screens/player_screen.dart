@@ -8,6 +8,7 @@ import 'package:window_manager/window_manager.dart';
 import 'dart:async';
 
 import '../../../core/i18n/app_strings.dart';
+import '../../../core/navigation/app_router.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/tv_focusable.dart';
 import '../../../core/platform/platform_detector.dart';
@@ -31,6 +32,7 @@ class PlayerScreen extends StatefulWidget {
   final String? channelLogo;
   final bool? isMultiScreen;
   final bool isCatchup;
+  final int initialSourceIndex;
 
   const PlayerScreen({
     super.key,
@@ -40,6 +42,7 @@ class PlayerScreen extends StatefulWidget {
     this.channelLogo,
     this.isMultiScreen,
     this.isCatchup = false,
+    this.initialSourceIndex = 0,
   });
 
   @override
@@ -347,6 +350,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           isSeekable: isSeekableList,
           isDlnaMode: isDlnaMode,
           isCatchup: widget.isCatchup,
+          initialSourceIndex: widget.initialSourceIndex,
           bufferStrength: bufferStrength,
           showFps: showFps,
           showClock: showClock,
@@ -361,7 +365,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           volumeBoostDb: settingsProvider.volumeBoost, // 传递音量增益
           decodingMode: settingsProvider.decodingMode, // 传递解码模式
           allowSoftwareFallback: settingsProvider.allowSoftwareFallback, // 传递软解回退设置
-          onClosed: () {
+          onClosed: (programmeChannel) {
             ServiceLocator.log.d('PlayerScreen: Native player closed callback');
             // 停止 DLNA 同步定时器
             _dlnaSyncTimer?.cancel();
@@ -377,8 +381,13 @@ class _PlayerScreenState extends State<PlayerScreen>
               // 忽略错误
             }
 
-            if (mounted) {
-              // 杩斿洖棣栭〉
+            if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+            if (programmeChannel != null) {
+              Navigator.of(context).pushReplacementNamed(
+                AppRouter.epg,
+                arguments: {'channel': programmeChannel},
+              );
+            } else {
               Navigator.of(context).maybePop();
             }
           },
@@ -1822,11 +1831,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                   const SizedBox(width: 4),
                   // 全抽棴按挳
                   GestureDetector(
-                    onTap: () {
-                       WindowsPipChannel.exitPipMode(restoreFullscreen: false);
-                      context.read<PlayerProvider>().stop();
-                      Navigator.of(context).pop();
-                    },
+                    onTap: WindowsPipChannel.closeWindow,
                     child: Container(
                       padding: const EdgeInsets.all(4),
                       decoration: BoxDecoration(

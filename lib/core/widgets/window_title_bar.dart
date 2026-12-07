@@ -9,6 +9,8 @@ import '../platform/windows_pip_channel.dart';
 /// 自动隐藏的Windows标题栏
 /// 鼠标移到顶部区域时显示，移开后自动隐藏
 class WindowTitleBar extends StatefulWidget {
+  static const height = 32.0;
+
   final String title;
   final Widget? leading;
   final List<Widget>? actions;
@@ -32,7 +34,6 @@ class _WindowTitleBarState extends State<WindowTitleBar> {
   // 触发区域高度（鼠标进入此区域显示标题栏）
   static const double _triggerHeight = 8.0;
   // 标题栏高度
-  static const double _barHeight = 32.0;
   // 自动隐藏延迟
   static const Duration _hideDelay = Duration(milliseconds: 1500);
 
@@ -41,12 +42,14 @@ class _WindowTitleBarState extends State<WindowTitleBar> {
     super.initState();
     // 监听 mini 模式状态变化
     WindowsPipChannel.pipModeNotifier.addListener(_onPipModeChanged);
+    WindowsPipChannel.fullscreenNotifier.addListener(_onPipModeChanged);
   }
 
   @override
   void dispose() {
     _hideTimer?.cancel();
     WindowsPipChannel.pipModeNotifier.removeListener(_onPipModeChanged);
+    WindowsPipChannel.fullscreenNotifier.removeListener(_onPipModeChanged);
     super.dispose();
   }
 
@@ -88,32 +91,36 @@ class _WindowTitleBarState extends State<WindowTitleBar> {
       return const SizedBox.shrink();
     }
     final strings = AppStrings.of(context);
+    final autoHide = WindowsPipChannel.isFullscreen;
 
     return Stack(
       children: [
         // 触发区域（始终存在，用于检测鼠标进入）
-        Positioned(
-          top: 0,
-          left: 0,
-          right: 0,
-          height: _triggerHeight,
-          child: MouseRegion(
-            onEnter: (_) => _showTitleBar(),
-            onExit: (_) => _startHideTimer(),
-            child: Container(color: Colors.transparent),
+        if (autoHide)
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            height: _triggerHeight,
+            child: MouseRegion(
+              onEnter: (_) => _showTitleBar(),
+              onExit: (_) => _startHideTimer(),
+              child: Container(color: Colors.transparent),
+            ),
           ),
-        ),
         // 标题栏（带动画）
         AnimatedPositioned(
           duration: const Duration(milliseconds: 200),
           curve: Curves.easeOut,
-          top: _isVisible ? 0 : -_barHeight,
+          top: !autoHide || _isVisible ? 0 : -WindowTitleBar.height,
           left: 0,
           right: 0,
-          height: _barHeight,
+          height: WindowTitleBar.height,
           child: MouseRegion(
             onEnter: (_) => _cancelHideTimer(),
-            onExit: (_) => _startHideTimer(),
+            onExit: (_) {
+              if (autoHide) _startHideTimer();
+            },
             child: Focus(
               canRequestFocus: false,
               onFocusChange: (focused) {
@@ -124,98 +131,101 @@ class _WindowTitleBarState extends State<WindowTitleBar> {
                   _startHideTimer();
                 }
               },
-              child: GestureDetector(
-                onPanStart: (_) => windowManager.startDragging(),
-                onDoubleTap: () async {
-                  if (await windowManager.isMaximized()) {
-                    await windowManager.unmaximize();
-                  } else {
-                    await windowManager.maximize();
-                  }
-                },
-                child: Container(
-                  height: _barHeight,
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: Theme.of(context).brightness == Brightness.dark
-                          ? [
-                              AppTheme.getBackgroundColor(context),
-                              AppTheme.getPrimaryColor(context)
-                                  .withOpacity(0.15),
-                              AppTheme.getBackgroundColor(context),
-                            ]
-                          : [
-                              AppTheme.getBackgroundColor(context),
-                              AppTheme.getBackgroundColor(context)
-                                  .withOpacity(0.9),
-                              AppTheme.getPrimaryColor(context)
-                                  .withOpacity(0.08),
-                            ],
-                    ),
-                    border: Border(
-                      bottom: BorderSide(
-                        color: AppTheme.getPrimaryColor(context)
-                            .withValues(alpha: 0.28),
-                      ),
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withOpacity(0.3),
-                        blurRadius: 4,
-                        offset: const Offset(0, 2),
-                      ),
-                    ],
+              child: Container(
+                height: WindowTitleBar.height,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: Theme.of(context).brightness == Brightness.dark
+                        ? [
+                            AppTheme.getBackgroundColor(context),
+                            AppTheme.getPrimaryColor(context).withOpacity(0.15),
+                            AppTheme.getBackgroundColor(context),
+                          ]
+                        : [
+                            AppTheme.getBackgroundColor(context),
+                            AppTheme.getBackgroundColor(context)
+                                .withOpacity(0.9),
+                            AppTheme.getPrimaryColor(context).withOpacity(0.08),
+                          ],
                   ),
-                  child: Row(
-                    children: [
-                      const SizedBox(width: 12),
-                      // App icon
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(4),
-                        child: Image.asset(
-                          'assets/icons/app_icon.png',
-                          width: 18,
-                          height: 18,
-                          errorBuilder: (_, __, ___) => Icon(
-                            Icons.live_tv,
-                            size: 18,
-                            color: AppTheme.getPrimaryColor(context),
-                          ),
+                  border: Border(
+                    bottom: BorderSide(
+                      color: AppTheme.getPrimaryColor(context)
+                          .withValues(alpha: 0.28),
+                    ),
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withOpacity(0.3),
+                      blurRadius: 4,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onPanStart: (_) => windowManager.startDragging(),
+                        onDoubleTap: () async {
+                          if (await windowManager.isMaximized()) {
+                            await windowManager.unmaximize();
+                          } else {
+                            await windowManager.maximize();
+                          }
+                        },
+                        child: Row(
+                          children: [
+                            const SizedBox(width: 12),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(4),
+                              child: Image.asset(
+                                'assets/icons/app_icon.png',
+                                width: 18,
+                                height: 18,
+                                errorBuilder: (_, __, ___) => Icon(
+                                  Icons.live_tv,
+                                  size: 18,
+                                  color: AppTheme.getPrimaryColor(context),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                widget.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: AppTheme.getTextSecondary(context),
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                  decoration: TextDecoration.none,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      // Title
-                      Expanded(
-                        child: Text(
-                          widget.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: AppTheme.getTextSecondary(context),
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                            decoration: TextDecoration.none,
-                          ),
-                        ),
-                      ),
-                      // Window buttons
-                      _WindowButton(
-                        icon: Icons.remove,
-                        tooltip: strings?.minimizeWindow ?? 'Minimize window',
-                        onPressed: () => windowManager.minimize(),
-                      ),
-                      _MaximizeButton(),
-                      _WindowButton(
-                        icon: Icons.close,
-                        tooltip: MaterialLocalizations.of(context)
-                            .closeButtonTooltip,
-                        hoverColor: Colors.red,
-                        onPressed: () => windowManager.close(),
-                      ),
-                    ],
-                  ),
+                    ),
+                    // Window buttons
+                    _WindowButton(
+                      icon: Icons.remove,
+                      tooltip: strings?.minimizeWindow ?? 'Minimize window',
+                      onPressed: () => windowManager.minimize(),
+                    ),
+                    _MaximizeButton(),
+                    _WindowButton(
+                      icon: Icons.close,
+                      tooltip:
+                          MaterialLocalizations.of(context).closeButtonTooltip,
+                      hoverColor: Colors.red,
+                      onPressed: WindowsPipChannel.closeWindow,
+                    ),
+                  ],
                 ),
               ),
             ),
