@@ -1,23 +1,23 @@
 {
-  "version": "1.5.32",
-  "build": 192,
+  "version": "1.5.33",
+  "build": 193,
   "releaseDate": "2026-12-07",
   "assets": {
-    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.32/flutteriptv-Windows-x64-Setup.exe",
+    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.33/flutteriptv-Windows-x64-Setup.exe",
     "android_mobile": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.32/flutteriptv-Android-Mobile-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.32/flutteriptv-Android-Mobile-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.32/flutteriptv-Android-Mobile-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.33/flutteriptv-Android-Mobile-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.33/flutteriptv-Android-Mobile-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.33/flutteriptv-Android-Mobile-x86_64.apk"
     },
     "android_tv": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.32/flutteriptv-AndroidTV-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.32/flutteriptv-AndroidTV-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.32/flutteriptv-AndroidTV-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.33/flutteriptv-AndroidTV-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.33/flutteriptv-AndroidTV-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.33/flutteriptv-AndroidTV-x86_64.apk"
     }
   },
   "changelog": {
-    "zh": "- 修复 Android TV 续播：频道确认开始播放后即保存，关闭应用再打开可继续观看上次的频道或分屏布局。\n- 手动续播和启动自动播放使用同一份记录。刷新播放列表后仍会匹配原频道，频道失效时保留在首页。\n- DLNA 投屏会话保留原有 IPTV 续播记录。",
-    "en": "- Fix Android TV resume after restarting the app by saving confirmed playback and split-screen layouts as they change.\n- Use the same resume state for manual and startup playback. Match saved channels after a playlist refresh and stay on Home if no saved channel is available.\n- Preserve the IPTV resume state during DLNA casting."
+    "zh": "- Android TV 新增「开机时打开应用」选项，默认关闭。系统允许打开应用时可配合启动自动播放使用。\n- 主题皮肤增加到 22 套，深色与浅色各 11 套，包含高对比度皮肤。\n- 主题选择页支持背景和卡片预览，并改进了遥控器焦点导航。",
+    "en": "- Add an opt-in Android TV setting to open the app on device boot where the system permits it.\n- Expand the theme collection to 22 skins, with 11 dark and 11 light options including high-contrast variants.\n- Preview page backgrounds and cards in the theme picker and navigate the options with a remote."
   },
   "minVersion": "1.0.0"
 }
