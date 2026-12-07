@@ -1,0 +1,147 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_iptv/core/i18n/app_strings.dart';
+import 'package:flutter_iptv/core/models/channel.dart';
+import 'package:flutter_iptv/core/services/catchup_service.dart';
+import 'package:flutter_iptv/core/services/epg_service.dart';
+import 'package:flutter_iptv/core/services/service_locator.dart';
+import 'package:flutter_iptv/core/utils/m3u_parser.dart';
+import 'package:flutter_iptv/features/epg/providers/epg_provider.dart';
+import 'package:flutter_iptv/features/epg/screens/epg_screen.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final originalHttpOverrides = HttpOverrides.current;
+  setUpAll(() => HttpOverrides.global = null);
+  tearDownAll(() => HttpOverrides.global = originalHttpOverrides);
+
+  test('catchup attributes survive source merging and playlist export', () {
+    const first = 'https://example.com/one.m3u8?auth=a%2Bb';
+    const liveOnly = 'https://example.com/two.m3u8';
+    const secondArchive = 'https://example.com/three.m3u8';
+    final parsed = M3UParser.parse(r'''
+#EXTM3U catchup="append" catchup-days="7" catchup-source="?begin=${(b)yyyyMMddHHmmss:utc}&end=${(e)yyyyMMddHHmmss:utc}"
+#EXTINF:-1 tvg-id="CCTV5",CCTV5
+https://example.com/one.m3u8?auth=a%2Bb
+#EXTINF:-1 catchup="disabled",CCTV5
+https://example.com/two.m3u8
+#EXTINF:-1 catchup="default" catchup-days="2" catchup-source="https://archive.example.com/{utc}/{duration}.m3u8",CCTV5
+https://example.com/three.m3u8
+''', 1).single;
+    expect(parsed.sources, [first, liveOnly, secondArchive]);
+    expect(parsed.catchupSources.keys.toSet(), {first, secondArchive});
+
+    final restored = Channel.fromMap(parsed.toMap());
+    final reimported =
+        M3UParser.parse(M3UParser.generate([restored]), 1).single;
+    expect(reimported.catchupSources[first]?.days, 7);
+    expect(reimported.catchupSources[secondArchive]?.days, 2);
+    expect(reimported.catchupSources.containsKey(liveOnly), isFalse);
+
+    final start = DateTime.utc(2026, 12, 6, 12);
+    final end = start.add(const Duration(minutes: 30));
+    final now = end.add(const Duration(days: 3));
+    final archive = CatchupService.urlsFor(reimported, start, end, now).single;
+    expect(archive.query, 'auth=a%2Bb&begin=20261206120000&end=20261206123000');
+    expect(CatchupService.urlsFor(reimported, now, now, now), isEmpty);
+    expect(
+        Channel.fromMap({...parsed.toMap()}..remove('catchup_sources'))
+            .catchupSources,
+        isEmpty);
+  });
+
+  test('archive validation rejects the live manifest returned for an old date',
+      () async {
+    final start = DateTime.utc(2026, 12, 6, 12);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final service = CatchupService();
+    addTearDown(() async {
+      service.close();
+      await server.close(force: true);
+    });
+    server.listen((request) async {
+      final time = request.uri.path == '/archive.m3u8'
+          ? start
+          : start.add(const Duration(days: 1));
+      request.response.write('''
+#EXTM3U
+#EXT-X-TARGETDURATION:6
+#EXT-X-PROGRAM-DATE-TIME:${time.toIso8601String()}
+#EXTINF:6,
+segment.ts
+''');
+      await request.response.close();
+    });
+    Uri manifest(String path) => Uri.http('127.0.0.1:${server.port}', path);
+    final wrong = manifest('/live-returned-as-archive.m3u8');
+    final right = manifest('/archive.m3u8');
+    expect(await service.findArchive([wrong], start), isNull);
+    expect(await service.findArchive([wrong, right], start), right);
+  });
+
+  testWidgets('timeline combines current programmes with upcoming shows',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.runAsync(() async {
+      await ServiceLocator.initPrefs();
+    });
+    final now = DateTime.now();
+    EpgProgram show(String title, Duration from, Duration to) => EpgProgram(
+          channelId: 'CCTV5',
+          title: title,
+          start: now.add(from),
+          end: now.add(to),
+        );
+    final provider = _FixtureGuide([
+      show('Yesterday sport', const Duration(days: -1),
+          const Duration(days: -1, minutes: 1)),
+      show('Live sport', const Duration(minutes: -30),
+          const Duration(minutes: 1)),
+      show('Upcoming sport', const Duration(minutes: 1),
+          const Duration(minutes: 90)),
+    ]);
+    await tester.pumpWidget(MaterialApp(
+      localizationsDelegates: const [AppStrings.delegate],
+      home: ChangeNotifierProvider<EpgProvider>.value(
+        value: provider,
+        child: EpgScreen(
+          channel: Channel(
+            playlistId: 1,
+            name: 'CCTV5',
+            url: 'https://example.com/live.m3u8',
+          ),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Programme timeline'), findsOneWidget);
+    expect(find.text('Live sport'), findsOneWidget);
+    expect(find.text('Upcoming sport'), findsOneWidget);
+    await tester.tap(find.byTooltip('Previous day'));
+    await tester.pumpAndSettle();
+    expect(find.text('Yesterday sport'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    provider.dispose();
+  });
+}
+
+class _FixtureGuide extends EpgProvider {
+  _FixtureGuide(this.programmes);
+
+  final List<EpgProgram> programmes;
+
+  @override
+  List<EpgProgram> getProgramsInRange(
+    String? channelId,
+    String? channelName,
+    DateTime start,
+    DateTime end,
+  ) =>
+      programmes
+          .where((show) => show.start.isBefore(end) && show.end.isAfter(start))
+          .toList();
+}

@@ -9,7 +9,7 @@ import '../services/service_locator.dart';
 class DatabaseHelper {
   static Database? _database;
   static const String _databaseName = 'flutter_iptv.db';
-  static const int _databaseVersion = 9; // Added playlist-scoped favorite_items
+  static const int databaseVersion = 10;
 
   Future<void> initialize() async {
     ServiceLocator.log.d('DatabaseHelper: 开始初始化数据库');
@@ -26,7 +26,7 @@ class DatabaseHelper {
 
     _database = await openDatabase(
       path,
-      version: _databaseVersion,
+      version: databaseVersion,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -78,6 +78,7 @@ class DatabaseHelper {
         name TEXT NOT NULL,
         url TEXT NOT NULL,
         sources TEXT,
+        catchup_sources TEXT,
         logo_url TEXT,
         fallback_logo_url TEXT,
         group_name TEXT,
@@ -279,6 +280,9 @@ class DatabaseHelper {
     }
     if (oldVersion < 9) {
       await _createFavoriteItemsTable(db);
+    }
+    if (oldVersion < 10) {
+      await db.execute('ALTER TABLE channels ADD COLUMN catchup_sources TEXT');
     }
   }
 

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
+import '../models/catchup_source.dart';
 import '../models/channel.dart';
 import '../services/service_locator.dart';
 
@@ -149,6 +150,7 @@ class M3UParser {
 
     // Check for valid M3U header and extract EPG URL from first few lines
     bool foundHeader = false;
+    var globalCatchup = <String, String>{};
     for (int i = 0; i < lines.length && i < 10; i++) {
       final line = lines[i].trim();
       print(
@@ -156,6 +158,7 @@ class M3UParser {
 
       if (line.startsWith(_extM3U)) {
         foundHeader = true;
+        globalCatchup = _parseAttributes(line.substring(_extM3U.length));
         print('M3U Parser: 找到M3U头部标记');
 
         // Extract x-tvg-url from this line
@@ -180,6 +183,7 @@ class M3UParser {
     String? currentLogo;
     String? currentGroup;
     String? currentEpgId;
+    CatchupSource? currentCatchup;
     int invalidUrlCount = 0;
     int validChannelCount = 0;
 
@@ -195,6 +199,11 @@ class M3UParser {
         currentLogo = parsed['logo'];
         currentGroup = parsed['group'];
         currentEpgId = parsed['epgId'];
+        currentCatchup = CatchupSource.fromAttributes({
+          ...globalCatchup,
+          for (final key in ['catchup', 'catchup-source', 'catchup-days'])
+            if (parsed[key] != null) key: parsed[key]!,
+        });
       } else if (line.startsWith(_extGrp)) {
         // Parse EXTGRP line (alternative group format)
         currentGroup = line.substring(_extGrp.length).trim();
@@ -213,6 +222,9 @@ class M3UParser {
               logoUrl: currentLogo,
               groupName: currentGroup ?? 'Uncategorized',
               epgId: currentEpgId,
+              catchupSources: {
+                if (currentCatchup != null) url: currentCatchup,
+              },
             );
 
             rawChannels.add(channel);
@@ -230,6 +242,7 @@ class M3UParser {
         currentLogo = null;
         currentGroup = null;
         currentEpgId = null;
+        currentCatchup = null;
       }
     }
 
@@ -275,6 +288,10 @@ class M3UParser {
         // Add source to existing channel
         final existing = mergedMap[mergeKey]!;
         final newSources = [...existing.sources];
+        final catchupSources = {
+          ...channel.catchupSources,
+          ...existing.catchupSources,
+        };
 
         // Add URL if not duplicate
         if (!newSources.contains(channel.url)) {
@@ -294,12 +311,16 @@ class M3UParser {
           // Replace with the new channel's info but keep all sources
           mergedMap[mergeKey] = channel.copyWith(
             sources: newSources,
+            catchupSources: catchupSources,
             // Keep the first URL as primary
             url: newSources.first,
           );
         } else {
           // Just add the new source
-          mergedMap[mergeKey] = existing.copyWith(sources: newSources);
+          mergedMap[mergeKey] = existing.copyWith(
+            sources: newSources,
+            catchupSources: catchupSources,
+          );
         }
       } else {
         // New channel
@@ -381,6 +402,9 @@ class M3UParser {
       'logo': logo,
       'group': group,
       'epgId': epgId,
+      'catchup': attributes['catchup'],
+      'catchup-source': attributes['catchup-source'],
+      'catchup-days': attributes['catchup-days'],
     };
   }
 
@@ -463,6 +487,12 @@ class M3UParser {
         }
         if (channel.groupName != null) {
           buffer.write(' group-title="${channel.groupName}"');
+        }
+        final catchup = channel.catchupSources[sourceUrl];
+        if (catchup != null) {
+          for (final attribute in catchup.toAttributes().entries) {
+            buffer.write(' ${attribute.key}="${attribute.value}"');
+          }
         }
 
         buffer.writeln(',${channel.name}');

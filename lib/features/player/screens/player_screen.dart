@@ -30,6 +30,7 @@ class PlayerScreen extends StatefulWidget {
   final String channelName;
   final String? channelLogo;
   final bool? isMultiScreen;
+  final bool isCatchup;
 
   const PlayerScreen({
     super.key,
@@ -38,6 +39,7 @@ class PlayerScreen extends StatefulWidget {
     required this.channelName,
     this.channelLogo,
     this.isMultiScreen,
+    this.isCatchup = false,
   });
 
   @override
@@ -253,7 +255,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         bool isDlnaMode = false;
         try {
           final dlnaProvider = context.read<DlnaProvider>();
-          isDlnaMode = dlnaProvider.isActiveSession;
+          isDlnaMode = !widget.isCatchup && dlnaProvider.isActiveSession;
           ServiceLocator.log
               .d('PlayerScreen: DLNA isActiveSession=$isDlnaMode');
         } catch (e) {
@@ -281,11 +283,11 @@ class _PlayerScreenState extends State<PlayerScreen>
         List<bool> isSeekableList;
         int currentIndex = 0;
 
-        if (isDlnaMode) {
+        if (isDlnaMode || widget.isCatchup) {
           // DLNA 模式：只播放传入的URL，不提供频道切换功能
           urls = [widget.channelUrl];
           names = [widget.channelName];
-          groups = ['DLNA'];
+          groups = [isDlnaMode ? 'DLNA' : 'Replay'];
           sources = [
             [widget.channelUrl]
           ];
@@ -311,10 +313,13 @@ class _PlayerScreenState extends State<PlayerScreen>
             'PlayerScreen: Launching native player for ${widget.channelName} (isDlna=$isDlnaMode, index $currentIndex of ${urls.length})');
 
         // TV端原生播放器也需要记录频道遍历
-        if (!isDlnaMode && currentIndex >= 0 && currentIndex < channels.length) {
+        if (!isDlnaMode &&
+            !widget.isCatchup &&
+            currentIndex >= 0 &&
+            currentIndex < channels.length) {
           final channel = channels[currentIndex];
-          if (channel.id != null && channel.playlistId != null) {
-            await ServiceLocator.watchHistory.addWatchHistory(channel.id!, channel.playlistId!);
+          if (channel.id != null) {
+            await ServiceLocator.watchHistory.addWatchHistory(channel.id!, channel.playlistId);
             ServiceLocator.log.d('PlayerScreen: Recorded watch history for channel ${channel.name}');
           }
         }
@@ -330,7 +335,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         // Launch native player with channel list and callback for when it closes
         final launched = await NativePlayerChannel.launchPlayer(
           url: widget.channelUrl,
-          resumeChannels: channels,
+          resumeChannels: widget.isCatchup ? const [] : channels,
           name: widget.channelName,
           index: currentIndex,
           urls: urls,
@@ -341,6 +346,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           epgIds: epgIds,
           isSeekable: isSeekableList,
           isDlnaMode: isDlnaMode,
+          isCatchup: widget.isCatchup,
           bufferStrength: bufferStrength,
           showFps: showFps,
           showClock: showClock,
@@ -364,7 +370,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             // 通知 DLNA 播放已经停止（如果是 DLNA 投屏的话）
             try {
               final dlnaProvider = context.read<DlnaProvider>();
-              if (dlnaProvider.isActiveSession) {
+              if (!widget.isCatchup && dlnaProvider.isActiveSession) {
                 dlnaProvider.notifyPlaybackStopped();
               }
             } catch (e) {
@@ -530,6 +536,10 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
 
     final playerProvider = context.read<PlayerProvider>();
+    if (widget.isCatchup) {
+      playerProvider.playUrl(widget.channelUrl, name: widget.channelName);
+      return;
+    }
     final channelProvider = context.read<ChannelProvider>();
 
     final channel = channelProvider.getChannelForPlayback(

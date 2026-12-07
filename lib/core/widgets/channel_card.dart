@@ -1,10 +1,12 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../theme/app_theme.dart';
 import '../platform/platform_detector.dart';
 import '../i18n/app_strings.dart';
 import '../models/channel.dart';
+import '../navigation/app_router.dart';
 import '../services/service_locator.dart';
 import 'tv_focusable.dart';
 import 'channel_logo_widget.dart';
@@ -216,6 +218,29 @@ class _ChannelCardState extends State<ChannelCard> {
                         top: 6,
                         right: 6,
                         child: Icon(Icons.favorite, color: AppTheme.getPrimaryColor(context), size: 16),
+                      ),
+                    if (widget.channel case final Channel channel)
+                      Positioned(
+                        right: 3,
+                        bottom: 3,
+                        child: Shortcuts(
+                          shortcuts: const {
+                            SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
+                          },
+                          child: IconButton(
+                            tooltip: AppStrings.of(context)?.programmeTimeline ??
+                                'Programme timeline',
+                            visualDensity: VisualDensity.compact,
+                            iconSize: isMobile ? 15 : 19,
+                            color: Colors.white,
+                            style: IconButton.styleFrom(backgroundColor: Colors.black54),
+                            icon: const Icon(Icons.calendar_view_day_outlined),
+                            onPressed: () => Navigator.pushNamed(
+                              context, AppRouter.epg,
+                              arguments: {'channel': channel},
+                            ),
+                          ),
+                        ),
                       ),
                     // Unavailable indicator
                     if (widget.isUnavailable)

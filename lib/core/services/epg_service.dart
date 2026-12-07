@@ -55,6 +55,8 @@ class EpgProgram {
 
 /// EPG 服务 - 解析和管理 EPG 数据
 class EpgService {
+  static const historyWindow = Duration(days: 7);
+  static const futureWindow = Duration(hours: 36);
   static final EpgService _instance = EpgService._internal();
   factory EpgService() => _instance;
   EpgService._internal();
@@ -130,6 +132,19 @@ class EpgService {
 
     return programs
         .where((p) => p.start.isAfter(startOfDay) && p.start.isBefore(endOfDay))
+        .toList();
+  }
+
+  List<EpgProgram> getProgramsInRange(
+    String? channelId,
+    String? channelName,
+    DateTime start,
+    DateTime end,
+  ) {
+    final programs = _findPrograms(channelId, channelName);
+    if (programs == null) return const [];
+    return programs
+        .where((program) => program.start.isBefore(end) && program.end.isAfter(start))
         .toList();
   }
 
@@ -228,7 +243,7 @@ class EpgService {
     return normalized;
   }
 
-  static const String _cacheFileName = 'epg_cache_v1.json.gz';
+  static const String _cacheFileName = 'epg_cache_v2.json.gz';
   static const Duration _cacheFreshTtl = Duration(hours: 6);
   static const Duration _cacheStaleFallbackTtl = Duration(hours: 24);
 
@@ -576,7 +591,7 @@ class EpgService {
         return null;
       }
 
-      final windowStart = now.subtract(const Duration(hours: 2));
+      final windowStart = now.subtract(historyWindow);
       final channelNames = <String, String>{};
       final nameIndex = <String, String>{};
       final rawNames = map['channelNames'] as Map<String, dynamic>? ?? {};
@@ -671,8 +686,8 @@ class EpgService {
       if (content.isEmpty || !content.contains('<')) return null;
 
       final now = DateTime.now();
-      final windowStart = now.subtract(const Duration(hours: 2));
-      final windowEnd = now.add(const Duration(hours: 36));
+      final windowStart = now.subtract(historyWindow);
+      final windowEnd = now.add(futureWindow);
 
       var fastResult = _parseXmlTvFast(content, windowStart, windowEnd);
       if (fastResult != null) {

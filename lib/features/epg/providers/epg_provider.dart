@@ -231,6 +231,14 @@ class EpgProvider extends ChangeNotifier {
     return _epgService.getTodayPrograms(channelId, channelName);
   }
 
+  List<EpgProgram> getProgramsInRange(
+    String? channelId,
+    String? channelName,
+    DateTime start,
+    DateTime end,
+  ) =>
+      _epgService.getProgramsInRange(channelId, channelName, start, end);
+
   void clear() {
     _cancelLoads();
     _epgService.clear();

@@ -12,7 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('saves a native channel before close and ignores an older session',
+  test('native resume ignores an older session and standalone catchup',
       () async {
     SharedPreferences.setMockInitialValues({});
     await ServiceLocator.initPrefs();
@@ -55,6 +55,15 @@ void main() {
 
     await confirmPlayback(sessionIds.last);
     await confirmPlayback(sessionIds.first);
+    expect(
+      await NativePlayerChannel.launchPlayer(
+        url: 'https://example.com/archive.m3u8',
+        resumeChannels: [first],
+        isCatchup: true,
+      ),
+      isTrue,
+    );
+    await confirmPlayback(sessionIds.last);
     final reopenedSettings = SettingsProvider();
     expect(reopenedSettings.tvPlaybackResume?.channels.single?.id, second.id);
   });

@@ -58,6 +58,19 @@ class AppStrings {
   String get removeFavorites => _localizedValues['removeFavorites']!;
   String get addFavorites => _localizedValues['addFavorites']!;
   String get channelInfo => _localizedValues['channelInfo']!;
+  String get programmeTimeline => _localizedValues['programmeTimeline']!;
+  String get timelineToday => _localizedValues['timelineToday']!;
+  String get timelineNow => _localizedValues['timelineNow']!;
+  String get timelinePreviousDay => _localizedValues['timelinePreviousDay']!;
+  String get timelineNextDay => _localizedValues['timelineNextDay']!;
+  String get timelineOnNow => _localizedValues['timelineOnNow']!;
+  String get timelineUpcoming => _localizedValues['timelineUpcoming']!;
+  String get timelineAired => _localizedValues['timelineAired']!;
+  String get timelineLive => _localizedValues['timelineLive']!;
+  String get timelineReplay => _localizedValues['timelineReplay']!;
+  String get timelineStartOver => _localizedValues['timelineStartOver']!;
+  String get timelineNoProgrammes => _localizedValues['timelineNoProgrammes']!;
+  String get timelineNoArchive => _localizedValues['timelineNoArchive']!;
   String get playback => _localizedValues['playback']!;
   String get launchOnBoot => _localizedValues['launchOnBoot']!;
   String get launchOnBootSubtitle => _localizedValues['launchOnBootSubtitle']!;
@@ -721,6 +734,19 @@ class _AppStringsDelegate extends LocalizationsDelegate<AppStrings> {
     'removeFavorites': '取消收藏',
     'addFavorites': '添加到收藏',
     'channelInfo': '频道信息',
+    'programmeTimeline': '节目时间线',
+    'timelineToday': '今天',
+    'timelineNow': '现在',
+    'timelinePreviousDay': '前一天',
+    'timelineNextDay': '后一天',
+    'timelineOnNow': '正在播出',
+    'timelineUpcoming': '即将播出',
+    'timelineAired': '已播出',
+    'timelineLive': '看直播',
+    'timelineReplay': '回看',
+    'timelineStartOver': '从头看',
+    'timelineNoProgrammes': '这一天暂无节目单。',
+    'timelineNoArchive': '播放源没有返回这个时段的回看视频。',
     'playback': '播放',
     'launchOnBoot': '开机时打开应用',
     'launchOnBootSubtitle': '电视整机启动后尝试打开 Lotus IPTV，是否生效取决于设备系统',
@@ -1296,6 +1322,19 @@ class _AppStringsDelegate extends LocalizationsDelegate<AppStrings> {
     'removeFavorites': 'Remove from Favorites',
     'addFavorites': 'Add to Favorites',
     'channelInfo': 'Channel Info',
+    'programmeTimeline': 'Programme timeline',
+    'timelineToday': 'Today',
+    'timelineNow': 'Now',
+    'timelinePreviousDay': 'Previous day',
+    'timelineNextDay': 'Next day',
+    'timelineOnNow': 'On now',
+    'timelineUpcoming': 'Upcoming',
+    'timelineAired': 'Aired',
+    'timelineLive': 'Watch live',
+    'timelineReplay': 'Replay',
+    'timelineStartOver': 'Start over',
+    'timelineNoProgrammes': 'No programmes listed for this day.',
+    'timelineNoArchive': 'This source did not return an archive for that time.',
     'playback': 'Playback',
     'launchOnBoot': 'Open app on TV boot',
     'launchOnBootSubtitle':

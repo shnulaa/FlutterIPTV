@@ -1,3 +1,7 @@
+import 'dart:convert';
+
+import 'catchup_source.dart';
+
 /// Channel type enum
 enum ChannelType {
   live,      // 直播
@@ -13,6 +17,7 @@ class Channel {
   final String name;
   final String url; // Primary URL (first source)
   final List<String> sources; // All source URLs
+  final Map<String, CatchupSource> catchupSources;
   final String? logoUrl;
   final String? groupName;
   final String? epgId;
@@ -32,6 +37,7 @@ class Channel {
     required this.name,
     required this.url,
     List<String>? sources,
+    this.catchupSources = const {},
     this.logoUrl,
     this.groupName,
     this.epgId,
@@ -139,6 +145,7 @@ class Channel {
       name: map['name'] as String,
       url: url,
       sources: sources,
+      catchupSources: _decodeCatchupSources(map['catchup_sources']),
       logoUrl: logoUrl,
       fallbackLogoUrl: fallbackLogoUrl,
       groupName: map['group_name'] as String?,
@@ -155,6 +162,10 @@ class Channel {
       'name': name,
       'url': url,
       'sources': sources.join('|||'), // Store as delimiter-separated string
+      if (catchupSources.isNotEmpty)
+        'catchup_sources': jsonEncode(catchupSources.map(
+          (url, source) => MapEntry(url, source.toAttributes()),
+        )),
       'logo_url': logoUrl,
       'fallback_logo_url': fallbackLogoUrl,
       'group_name': groupName,
@@ -170,6 +181,7 @@ class Channel {
     String? name,
     String? url,
     List<String>? sources,
+    Map<String, CatchupSource>? catchupSources,
     String? logoUrl,
     String? groupName,
     String? epgId,
@@ -186,6 +198,7 @@ class Channel {
       name: name ?? this.name,
       url: url ?? this.url,
       sources: sources ?? List.from(this.sources),
+      catchupSources: catchupSources ?? this.catchupSources,
       logoUrl: logoUrl ?? this.logoUrl,
       groupName: groupName ?? this.groupName,
       epgId: epgId ?? this.epgId,
@@ -196,6 +209,28 @@ class Channel {
       currentSourceIndex: currentSourceIndex ?? this.currentSourceIndex,
       fallbackLogoUrl: fallbackLogoUrl ?? this.fallbackLogoUrl,
     );
+  }
+
+  static Map<String, CatchupSource> _decodeCatchupSources(Object? value) {
+    if (value is! String || value.isEmpty) return const {};
+    try {
+      final decoded = jsonDecode(value);
+      if (decoded is! Map<String, dynamic>) return const {};
+      final sources = <String, CatchupSource>{};
+      for (final entry in decoded.entries) {
+        final attributes = entry.value;
+        if (attributes is! Map<String, dynamic>) continue;
+        final source = CatchupSource.fromAttributes({
+          for (final attribute in attributes.entries)
+            if (attribute.value is String)
+              attribute.key: attribute.value as String,
+        });
+        if (source != null) sources[entry.key] = source;
+      }
+      return sources;
+    } on FormatException {
+      return const {};
+    }
   }
 
   /// Add a source URL to this channel

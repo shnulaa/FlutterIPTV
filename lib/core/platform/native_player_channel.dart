@@ -322,6 +322,7 @@ class NativePlayerChannel {
     List<String>? epgIds, // 每个频道的EPG ID
     List<bool>? isSeekable, // 每个频道是否可拖动（点播/回放）
     bool isDlnaMode = false,
+    bool isCatchup = false,
     String bufferStrength = 'fast',
     bool showFps = true,
     bool showClock = true,
@@ -344,10 +345,11 @@ class NativePlayerChannel {
       _activePlayerSessionId = sessionId;
       _onPlayerClosedCallback = onClosed;
       _resumeSessionId = sessionId;
-      _resumeChannels = isDlnaMode ? const [] : List.of(resumeChannels);
+      final standalone = isDlnaMode || isCatchup;
+      _resumeChannels = standalone ? const [] : List.of(resumeChannels);
 
-      final favoriteIndexes = isDlnaMode ? const <int>[] : _getFavoriteIndexes();
-      final resolvedFallbackLogos = isDlnaMode
+      final favoriteIndexes = standalone ? const <int>[] : _getFavoriteIndexes();
+      final resolvedFallbackLogos = standalone
           ? const <String>[]
           : _resolveFallbackLogos(urls, names, fallbackLogos);
 
@@ -367,6 +369,7 @@ class NativePlayerChannel {
         'isSeekable': isSeekable, // 传递每个频道是否可拖动
         'favoriteIndexes': favoriteIndexes, // 传递收藏频道索引（用于在播放器分类栏置顶显示）
         'isDlnaMode': isDlnaMode,
+        'isCatchup': isCatchup,
         'bufferStrength': bufferStrength,
         'showFps': showFps,
         'showClock': showClock,

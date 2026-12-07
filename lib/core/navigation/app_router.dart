@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../models/channel.dart';
 
 import '../../features/splash/screens/splash_screen.dart';
 import '../../features/home/screens/home_screen.dart';
@@ -46,6 +47,7 @@ class AppRouter {
             channelName: args?['channelName'] ?? 'Unknown',
             channelLogo: args?['channelLogo'],
             isMultiScreen: args?['isMultiScreen'],
+            isCatchup: args?['isCatchup'] ?? false,
           ),
           settings,
         );
@@ -79,7 +81,7 @@ class AppRouter {
         final args = settings.arguments as Map<String, dynamic>?;
         return _buildRoute(
           EpgScreen(
-            channelId: args?['channelId'],
+            channel: args?['channel'] as Channel?,
           ),
           settings,
         );

@@ -150,6 +150,8 @@ class MainActivity : FlutterFragmentActivity() {
                     val isSeekable = call.argument<List<Boolean>>("isSeekable")
                     val favoriteIndexes = call.argument<List<Int>>("favoriteIndexes")
                     val isDlnaMode = call.argument<Boolean>("isDlnaMode") ?: false
+                    val isCatchup = call.argument<Boolean>("isCatchup") ?: false
+                    val standalone = isDlnaMode || isCatchup
                     val bufferStrength = call.argument<String>("bufferStrength") ?: "fast"
                     val showFps = call.argument<Boolean>("showFps") ?: true
                     val showClock = call.argument<Boolean>("showClock") ?: true
@@ -167,7 +169,7 @@ class MainActivity : FlutterFragmentActivity() {
                     val sessionId = call.argument<Number>("sessionId")?.toLong() ?: (activePlayerSessionId + 1L)
 
                     // Persist settings and catalog in memory store (avoids Fragment Bundle 1MB Binder limit)
-                    if (!isDlnaMode) {
+                    if (!standalone) {
                         TvPlayerSessionStore.updateCatalog(
                             urls = urls,
                             names = names,
@@ -200,13 +202,14 @@ class MainActivity : FlutterFragmentActivity() {
                             "Launching native player fragment: $name (index=$index/${urls?.size ?: 0}, isDlna=$isDlnaMode, buffer=$bufferStrength, decode=$decodingMode, fallback=$allowSoftwareFallback, boost=${volumeBoostDb}dB)"
                         )
                         try {
-                            playbackResumeSessionId = sessionId.takeUnless { isDlnaMode }
+                            playbackResumeSessionId = sessionId.takeUnless { standalone }
                             isFromMultiScreen = false
                             showPlayerFragment(
                                 url = url,
                                 name = name,
                                 index = index,
                                 isDlnaMode = isDlnaMode,
+                                isCatchup = isCatchup,
                                 initialSourceIndex = initialSourceIndex,
                                 sessionId = sessionId
                             )
@@ -415,6 +418,7 @@ class MainActivity : FlutterFragmentActivity() {
         name: String,
         index: Int,
         isDlnaMode: Boolean = false,
+        isCatchup: Boolean = false,
         initialSourceIndex: Int = 0,
         sessionId: Long = activePlayerSessionId + 1L
     ) {
@@ -437,6 +441,7 @@ class MainActivity : FlutterFragmentActivity() {
             channelName = name,
             channelIndex = index,
             isDlnaMode = isDlnaMode,
+            isCatchup = isCatchup,
             initialSourceIndex = initialSourceIndex
         ).apply {
             onPlaybackConfirmed = { channelIndex ->
@@ -454,7 +459,7 @@ class MainActivity : FlutterFragmentActivity() {
             }
             onEnterMultiScreen = { channelIndex, sourceIndex ->
                 runOnUiThread {
-                    if (TvPlayerSessionStore.urls.isNotEmpty() && TvPlayerSessionStore.names.isNotEmpty()) {
+                    if (!isCatchup && TvPlayerSessionStore.urls.isNotEmpty() && TvPlayerSessionStore.names.isNotEmpty()) {
                         hidePlayerFragment(expectedSessionId = sessionId)
                         showMultiScreenFragment(
                             initialChannelIndex = channelIndex,

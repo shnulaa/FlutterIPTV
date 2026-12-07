@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as path;
 import 'package:sqflite/sqflite.dart';
 import '../models/backup_metadata.dart';
+import '../database/database_helper.dart';
 import 'service_locator.dart';
 
 /// 恢复服务
@@ -79,7 +80,7 @@ class RestoreService {
 
   /// 检查版本兼容性
   Future<VersionCompatibility> checkCompatibility(BackupMetadata metadata) async {
-    const currentDbVersion = 8; // 从 database_helper.dart 获取
+    const currentDbVersion = DatabaseHelper.databaseVersion;
     final comparison = metadata.compareVersion(currentDbVersion);
 
     if (comparison > 0) {

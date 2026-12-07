@@ -157,6 +157,8 @@ class NativePlayerFragment : Fragment() {
     private var currentIndex: Int = 0
     private var currentSourceIndex: Int = 0
     private var isDlnaMode: Boolean = false
+    private var isCatchup: Boolean = false
+    private val isStandalonePlayback get() = isDlnaMode || isCatchup
     private var isFavorite: Boolean = false
     private var hasPausedOnce: Boolean = false
 
@@ -243,6 +245,7 @@ class NativePlayerFragment : Fragment() {
         private const val ARG_CHANNEL_NAME = "channel_name"
         private const val ARG_CHANNEL_INDEX = "channel_index"
         private const val ARG_IS_DLNA_MODE = "is_dlna_mode"
+        private const val ARG_IS_CATCHUP = "is_catchup"
         private const val ARG_INITIAL_SOURCE_INDEX = "initial_source_index"
 
         fun newInstance(
@@ -250,6 +253,7 @@ class NativePlayerFragment : Fragment() {
             channelName: String,
             channelIndex: Int = 0,
             isDlnaMode: Boolean = false,
+            isCatchup: Boolean = false,
             initialSourceIndex: Int = 0
         ): NativePlayerFragment {
             return NativePlayerFragment().apply {
@@ -258,6 +262,7 @@ class NativePlayerFragment : Fragment() {
                     putString(ARG_CHANNEL_NAME, channelName)
                     putInt(ARG_CHANNEL_INDEX, channelIndex)
                     putBoolean(ARG_IS_DLNA_MODE, isDlnaMode)
+                    putBoolean(ARG_IS_CATCHUP, isCatchup)
                     putInt(ARG_INITIAL_SOURCE_INDEX, initialSourceIndex)
                 }
             }
@@ -284,6 +289,7 @@ class NativePlayerFragment : Fragment() {
             currentName = it.getString(ARG_CHANNEL_NAME, "")
             currentIndex = it.getInt(ARG_CHANNEL_INDEX, 0)
             isDlnaMode = it.getBoolean(ARG_IS_DLNA_MODE, false)
+            isCatchup = it.getBoolean(ARG_IS_CATCHUP, false)
             requestedSourceIndex = it.getInt(ARG_INITIAL_SOURCE_INDEX, 0)
         }
 
@@ -302,10 +308,10 @@ class NativePlayerFragment : Fragment() {
         allowSoftwareFallback = TvPlayerSessionStore.allowSoftwareFallback
         aspectResizeMode = TvPlayerSessionStore.aspectResizeMode
 
-        if (isDlnaMode) {
+        if (isStandalonePlayback) {
             channelUrls = arrayListOf(currentUrl)
             channelNames = arrayListOf(currentName)
-            channelGroups = arrayListOf("DLNA")
+            channelGroups = arrayListOf(if (isDlnaMode) "DLNA" else "")
             channelSources = arrayListOf(arrayListOf(currentUrl))
             channelLogos = arrayListOf("")
             channelEpgIds = arrayListOf("")
@@ -575,7 +581,7 @@ class NativePlayerFragment : Fragment() {
 
     private fun buildCategories() {
         categories.clear()
-        if (!isDlnaMode) {
+        if (!isStandalonePlayback) {
             val favIndices = TvPlayerSessionStore.getFavoriteSnapshot().filter { it in channelNames.indices }
             if (favIndices.isNotEmpty()) {
                 categories.add(
@@ -846,7 +852,7 @@ class NativePlayerFragment : Fragment() {
                         onClick = { renderQuickMenuPage(QuickMenuPage.DECODING) }
                     )
                 )
-                if (!isDlnaMode && channelUrls.isNotEmpty()) {
+                if (!isStandalonePlayback && channelUrls.isNotEmpty()) {
                     items.add(
                         QuickMenuItem(
                             title = getString(R.string.quick_menu_multi_screen),
@@ -1325,7 +1331,7 @@ class NativePlayerFragment : Fragment() {
     }
 
     private fun handleNumberKeyInput(digit: Int) {
-        if (isDlnaMode || channelUrls.isEmpty()) return
+        if (isStandalonePlayback || channelUrls.isEmpty()) return
         if (categoryPanelVisible) hideCategoryPanel()
         if (quickMenuVisible) hideQuickMenu()
 
@@ -1466,7 +1472,7 @@ class NativePlayerFragment : Fragment() {
                         System.currentTimeMillis() - centerKeyDownTime >= LONG_PRESS_THRESHOLD
                     ) {
                         centerLongPressHandled = true
-                        if (!isDlnaMode && channelUrls.isNotEmpty()) {
+                        if (!isStandalonePlayback && channelUrls.isNotEmpty()) {
                             onEnterMultiScreen?.invoke(currentIndex, currentSourceIndex)
                         }
                         return true
@@ -1479,7 +1485,7 @@ class NativePlayerFragment : Fragment() {
                     handleBackKey()
                     return true
                 }
-                if (isDlnaMode) {
+                if (isStandalonePlayback) {
                     showControls()
                     player?.seekBack()
                     return true
@@ -1522,7 +1528,7 @@ class NativePlayerFragment : Fragment() {
             }
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
                 if (quickMenuVisible) return false
-                if (isDlnaMode) {
+                if (isStandalonePlayback) {
                     showControls()
                     player?.seekForward()
                     return true
@@ -1572,7 +1578,7 @@ class NativePlayerFragment : Fragment() {
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {
                 if (quickMenuVisible) return false
                 if (!categoryPanelVisible) {
-                    if (isDlnaMode) {
+                    if (isStandalonePlayback) {
                         showControls()
                         return true
                     }
@@ -1595,7 +1601,7 @@ class NativePlayerFragment : Fragment() {
             KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
                 if (quickMenuVisible) return false
                 if (!categoryPanelVisible) {
-                    if (isDlnaMode) {
+                    if (isStandalonePlayback) {
                         showControls()
                         return true
                     }
@@ -1657,7 +1663,7 @@ class NativePlayerFragment : Fragment() {
                 val wasLongPressHandled = longPressHandled
                 longPressHandled = false
                 seekSpeedMultiplier = 1.0f
-                if (wasLongPressHandled || isDlnaMode || categoryPanelVisible) {
+                if (wasLongPressHandled || isStandalonePlayback || categoryPanelVisible) {
                     leftKeyDownTime = 0L
                     return true
                 }
@@ -1698,7 +1704,7 @@ class NativePlayerFragment : Fragment() {
                 val wasLongPressHandled = rightLongPressHandled
                 rightLongPressHandled = false
                 seekSpeedMultiplier = 1.0f
-                if (wasLongPressHandled || isDlnaMode || categoryPanelVisible) {
+                if (wasLongPressHandled || isStandalonePlayback || categoryPanelVisible) {
                     rightKeyDownTime = 0L
                     return true
                 }
@@ -1723,7 +1729,7 @@ class NativePlayerFragment : Fragment() {
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {
                 val wasLongPressHandled = channelUpLongPressHandled
                 channelUpLongPressHandled = false
-                if (wasLongPressHandled || categoryPanelVisible || isDlnaMode) {
+                if (wasLongPressHandled || categoryPanelVisible || isStandalonePlayback) {
                     channelUpKeyDownTime = 0L
                     return true
                 }
@@ -1737,7 +1743,7 @@ class NativePlayerFragment : Fragment() {
             KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
                 val wasLongPressHandled = channelDownLongPressHandled
                 channelDownLongPressHandled = false
-                if (wasLongPressHandled || categoryPanelVisible || isDlnaMode) {
+                if (wasLongPressHandled || categoryPanelVisible || isStandalonePlayback) {
                     channelDownKeyDownTime = 0L
                     return true
                 }
@@ -1800,7 +1806,7 @@ class NativePlayerFragment : Fragment() {
                                 NativeLogger.i(TAG, "播放器状态: READY")
                                 cancelBufferingTimeout()
                                 hideLoading()
-                                updateStatus(if (exoPlayer.isPlaying) "LIVE" else "Paused")
+                                updateStatus(if (!exoPlayer.isPlaying) "Paused" else if (isCatchup) "Replay" else "LIVE")
                                 startFpsCalculation()
                             }
                             Player.STATE_ENDED -> {
@@ -1826,9 +1832,9 @@ class NativePlayerFragment : Fragment() {
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         if (isPlaying) {
                             NativeLogger.i(TAG, ">>> 播放成功开始")
-                            if (!isDlnaMode) onPlaybackConfirmed?.invoke(currentIndex)
+                            if (!isStandalonePlayback) onPlaybackConfirmed?.invoke(currentIndex)
                             cancelBufferingTimeout()
-                            updateStatus("LIVE")
+                            updateStatus(if (isCatchup) "Replay" else "LIVE")
                             scheduleStabilityConfirmation(currentVerificationId)
                         } else if (player?.playbackState == Player.STATE_READY) {
                             cancelBufferingTimeout()
@@ -1918,7 +1924,7 @@ class NativePlayerFragment : Fragment() {
     }
 
     private fun isCurrentChannelSeekable(): Boolean {
-        if (isDlnaMode) return true
+        if (isStandalonePlayback) return true
         if (currentIndex in channelIsSeekable.indices && channelIsSeekable[currentIndex]) {
             return true
         }
@@ -2536,7 +2542,7 @@ class NativePlayerFragment : Fragment() {
 
     private fun commitChannelSwitch(targetIndex: Int) {
         if (targetIndex != currentIndex) return
-        if (!isDlnaMode) {
+        if (!isStandalonePlayback) {
             (activity as? MainActivity)?.addWatchHistory(targetIndex)
         }
         refreshEpgInfo(force = true)
@@ -2547,7 +2553,7 @@ class NativePlayerFragment : Fragment() {
     private fun refreshEpgInfo(force: Boolean = false, allowRetry: Boolean = true) {
         if (!isAdded || activity == null) return
 
-        if (isDlnaMode || channelNames.isEmpty() || currentIndex !in channelNames.indices) {
+        if (isStandalonePlayback || channelNames.isEmpty() || currentIndex !in channelNames.indices) {
             activity?.runOnUiThread {
                 if (isAdded && view != null) epgContainer.visibility = View.GONE
             }
@@ -2635,7 +2641,7 @@ class NativePlayerFragment : Fragment() {
             if (!isAdded || view == null) return@runOnUiThread
             statusText.text = status
             val color = when (status) {
-                "LIVE" -> 0xFF4CAF50.toInt()
+                "LIVE", "Replay" -> 0xFF4CAF50.toInt()
                 "Buffering", "Loading", "Retrying" -> 0xFFFF9800.toInt()
                 "Paused" -> 0xFF2196F3.toInt()
                 "Offline", "Error" -> 0xFFF44336.toInt()
@@ -2843,7 +2849,7 @@ class NativePlayerFragment : Fragment() {
     }
 
     private fun toggleFavorite() {
-        if (currentIndex < 0 || isDlnaMode) return
+        if (currentIndex < 0 || isStandalonePlayback) return
         val mainActivity = activity as? MainActivity ?: return
         val targetIndex = currentIndex
 
@@ -2872,7 +2878,7 @@ class NativePlayerFragment : Fragment() {
     }
 
     private fun checkInitialFavoriteStatus() {
-        if (currentIndex < 0 || isDlnaMode) return
+        if (currentIndex < 0 || isStandalonePlayback) return
         val mainActivity = activity as? MainActivity ?: return
         val targetIndex = currentIndex
 
