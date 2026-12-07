@@ -1,23 +1,23 @@
 {
-  "version": "1.5.36",
-  "build": 196,
+  "version": "1.5.37",
+  "build": 197,
   "releaseDate": "2026-12-07",
   "assets": {
-    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.36/flutteriptv-Windows-x64-Setup.exe",
+    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.37/flutteriptv-Windows-x64-Setup.exe",
     "android_mobile": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.36/flutteriptv-Android-Mobile-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.36/flutteriptv-Android-Mobile-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.36/flutteriptv-Android-Mobile-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.37/flutteriptv-Android-Mobile-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.37/flutteriptv-Android-Mobile-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.37/flutteriptv-Android-Mobile-x86_64.apk"
     },
     "android_tv": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.36/flutteriptv-AndroidTV-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.36/flutteriptv-AndroidTV-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.36/flutteriptv-AndroidTV-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.37/flutteriptv-AndroidTV-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.37/flutteriptv-AndroidTV-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.37/flutteriptv-AndroidTV-x86_64.apk"
     }
   },
   "changelog": {
-    "zh": "- Windows 窗口：全屏使用当前显示器，退出迷你模式时恢复窗口位置、置顶和任务栏状态。标题栏按钮支持键盘操作。\n- 单屏与分屏：重试当前频道和源，改善直播中断恢复和软解回退，实时保存分屏续播布局。分屏拖动进度条在松手后执行一次跳转。\n- 搜索、收藏与节目单：支持桌面直接输入搜索，优化频道索引和收藏排序，合并同一列表的并发刷新并隔离各列表的 EPG 数据。\n- 应用更新：区分检查失败和已是最新版本，取消时中止下载，清理超时或下载不完整的文件。",
-    "en": "- Windows windows: Use the current monitor for fullscreen, restore window position, on-top status, and taskbar visibility after mini mode, and make title-bar buttons keyboard accessible.\n- Single and split-screen playback: Retry the current channel and source, improve recovery for interrupted live streams and software decoding fallback, and save the split-screen layout as it changes. Split-screen seeking commits once on release.\n- Search, favorites, and program guides: Type directly into desktop search, improve channel lookups and favorite ordering, share concurrent refreshes for the same playlist, and keep EPG data separate by playlist.\n- Updates: Distinguish an update-check failure from an up-to-date app, cancel downloads on request, and remove incomplete files after a timeout or interrupted transfer."
+    "zh": "- Android TV、安卓手机和 Windows 新增独立的节目时间线。点击频道卡片的日历图标，查看已播、正在播出和未来节目，并按日期翻看节目单。\n- 支持按节目打开直播或使用兼容的 M3U 源回看。回看请求只返回当前直播片段时，应用提示该时段没有回看视频。\n- 更新后刷新已导入的 M3U 列表，读取每条播放源的回看配置。",
+    "en": "- Android TV, Android mobile, and Windows now have a dedicated program timeline. Select the calendar icon on a channel card to browse past, current, and upcoming programs by date.\n- Open live playback or replay a program from a compatible M3U source. If an archive request returns the current live segments, the app reports that replay is unavailable for that time.\n- Refresh existing M3U playlists after updating to import each stream's catch-up settings."
   },
   "minVersion": "1.0.0"
 }
