@@ -74,6 +74,20 @@ class MainActivity : FlutterFragmentActivity() {
             when (call.method) {
                 "isTV" -> result.success(isAndroidTV())
                 "getDeviceType" -> result.success(getDeviceType())
+                "getLaunchOnBoot" -> result.success(TvBootReceiver.isEnabled(this))
+                "setLaunchOnBoot" -> {
+                    val enabled = call.argument<Boolean>("enabled")
+                    if (enabled == null) {
+                        result.error("INVALID_ARGUMENT", "Expected an enabled value", null)
+                    } else {
+                        try {
+                            TvBootReceiver.setEnabled(this, enabled)
+                            result.success(true)
+                        } catch (error: RuntimeException) {
+                            result.error("BOOT_SETTING_FAILED", error.message, null)
+                        }
+                    }
+                }
                 "getCpuAbi" -> result.success(Build.SUPPORTED_ABIS.firstOrNull() ?: "armeabi-v7a")
                 "setKeepScreenOn" -> {
                     val enable = call.argument<Boolean>("enable") ?: true

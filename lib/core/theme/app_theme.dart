@@ -61,15 +61,16 @@ class AppTheme {
 
   // ============ Helper methods to get theme-aware colors ============
   static Color getBackgroundColor(BuildContext context) {
-    return Theme.of(context).brightness == Brightness.dark ? backgroundColorDark : backgroundColorLight;
+    return Theme.of(context).scaffoldBackgroundColor;
   }
 
   static Color getSurfaceColor(BuildContext context) {
-    return Theme.of(context).brightness == Brightness.dark ? surfaceColorDark : surfaceColorLight;
+    return Theme.of(context).colorScheme.surface;
   }
 
   static Color getCardColor(BuildContext context) {
-    return Theme.of(context).brightness == Brightness.dark ? cardColorDark : cardColorLight;
+    final theme = Theme.of(context);
+    return theme.cardTheme.color ?? theme.cardColor;
   }
 
   static Color getTextPrimary(BuildContext context) {
@@ -81,7 +82,9 @@ class AppTheme {
   }
 
   static Color getTextMuted(BuildContext context) {
-    return Theme.of(context).brightness == Brightness.dark ? textMutedDark : textMutedLight;
+    final theme = Theme.of(context);
+    return theme.textTheme.bodySmall?.color ??
+        (theme.brightness == Brightness.dark ? textMutedDark : textMutedLight);
   }
 
   static Color getGlassColor(BuildContext context) {
@@ -93,10 +96,7 @@ class AppTheme {
   }
 
   static Color getFocusBackgroundColor(BuildContext context) {
-    // 使用配色方案的主色，添加透明度作为焦点背景
-    // 明亮主题需要更高的透明度才能看清
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Theme.of(context).colorScheme.primary.withOpacity(isDark ? 0.1 : 0.15);
+    return Theme.of(context).focusColor;
   }
 
   // Lotus Gradient - 莲花渐变
@@ -116,7 +116,7 @@ class AppTheme {
     return LinearGradient(
       begin: Alignment.topLeft,
       end: Alignment.bottomRight,
-      colors: [colorScheme.primary, colorScheme.secondary],
+      colors: [colorScheme.primaryContainer, colorScheme.secondaryContainer],
     );
   }
   
@@ -705,28 +705,43 @@ extension AppThemeDynamic on AppTheme {
   
   /// 构建黑暗主题（使用配色方案）
   static ThemeData _buildDarkTheme(ColorSchemeData scheme, [String? fontFamily]) {
+    final surface = scheme.surfaceColor ?? AppTheme.surfaceColorDark;
+    final card = scheme.cardColor ?? AppTheme.cardColorDark;
+    final muted = scheme.mutedTextColor ?? AppTheme.textMutedDark;
+    final primaryFill = scheme.filledAccent(scheme.primaryColor, Brightness.dark);
+    final secondaryFill =
+        scheme.filledAccent(scheme.secondaryColor, Brightness.dark);
+
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.dark,
       primaryColor: scheme.primaryColor,
-      scaffoldBackgroundColor: AppTheme.backgroundColorDark,
+      scaffoldBackgroundColor: scheme.backgroundColor ?? AppTheme.backgroundColorDark,
+      cardColor: card,
       fontFamily: fontFamily,
       hoverColor: scheme.primaryColor.withOpacity(0.08),
-      focusColor: scheme.primaryColor.withOpacity(0.12),
+      focusColor: scheme.primaryColor.withValues(
+        alpha: scheme.highContrast ? 0.26 : 0.10,
+      ),
       highlightColor: scheme.primaryColor.withOpacity(0.1),
       splashColor: scheme.primaryColor.withOpacity(0.12),
       colorScheme: ColorScheme.dark(
         primary: scheme.primaryColor,
         secondary: scheme.secondaryColor,
-        surface: AppTheme.surfaceColorDark,
+        primaryContainer: primaryFill,
+        secondaryContainer: secondaryFill,
+        onPrimaryContainer: Colors.white,
+        onSecondaryContainer: Colors.white,
+        surface: surface,
+        onSurfaceVariant: muted,
         error: AppTheme.errorColor,
-        onPrimary: Colors.white,
-        onSecondary: Colors.white,
+        onPrimary: scheme.surfaceColor == null ? Colors.white : Colors.black,
+        onSecondary: scheme.surfaceColor == null ? Colors.white : Colors.black,
         onSurface: AppTheme.textPrimaryDark,
         onError: Colors.white,
       ),
       cardTheme: CardThemeData(
-        color: AppTheme.cardColorDark,
+        color: card,
         elevation: 0,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
@@ -744,9 +759,9 @@ extension AppThemeDynamic on AppTheme {
         ),
       ),
       bottomNavigationBarTheme: BottomNavigationBarThemeData(
-        backgroundColor: AppTheme.surfaceColorDark,
+        backgroundColor: surface,
         selectedItemColor: scheme.primaryColor,
-        unselectedItemColor: AppTheme.textMutedDark,
+        unselectedItemColor: muted,
         type: BottomNavigationBarType.fixed,
         elevation: 0,
       ),
@@ -766,14 +781,15 @@ extension AppThemeDynamic on AppTheme {
         titleSmall: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: AppTheme.textSecondaryDark),
         bodyLarge: TextStyle(fontSize: 16, fontWeight: FontWeight.normal, color: AppTheme.textPrimaryDark),
         bodyMedium: TextStyle(fontSize: 14, fontWeight: FontWeight.normal, color: AppTheme.textSecondaryDark),
-        bodySmall: TextStyle(fontSize: 12, fontWeight: FontWeight.normal, color: AppTheme.textMutedDark),
         labelLarge: TextStyle(fontSize: 14, fontWeight: FontWeight.w500, color: AppTheme.textPrimaryDark),
         labelMedium: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: AppTheme.textSecondaryDark),
-        labelSmall: TextStyle(fontSize: 10, fontWeight: FontWeight.w500, color: AppTheme.textMutedDark),
+      ).copyWith(
+        bodySmall: TextStyle(fontSize: 12, fontWeight: FontWeight.normal, color: muted),
+        labelSmall: TextStyle(fontSize: 10, fontWeight: FontWeight.w500, color: muted),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
-          backgroundColor: scheme.primaryColor,
+          backgroundColor: primaryFill,
           foregroundColor: Colors.white,
           elevation: 0,
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
@@ -814,10 +830,10 @@ extension AppThemeDynamic on AppTheme {
           borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
           borderSide: const BorderSide(color: AppTheme.errorColor),
         ),
-        hintStyle: const TextStyle(color: AppTheme.textMutedDark),
+        hintStyle: TextStyle(color: muted),
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor: AppTheme.cardColorDark,
+        backgroundColor: card,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.radiusLarge)),
         elevation: 8,
         shadowColor: Colors.black54,
@@ -831,7 +847,7 @@ extension AppThemeDynamic on AppTheme {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.radiusSmall)),
       ),
       snackBarTheme: SnackBarThemeData(
-        backgroundColor: AppTheme.cardColorDark,
+        backgroundColor: card,
         contentTextStyle: const TextStyle(color: AppTheme.textPrimaryDark),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.radiusMedium)),
         behavior: SnackBarBehavior.floating,
@@ -855,21 +871,28 @@ extension AppThemeDynamic on AppTheme {
   /// 构建明亮主题（使用配色方案）
   static ThemeData _buildLightTheme(ColorSchemeData scheme, [String? fontFamily]) {
     final bgColor = scheme.backgroundColor ?? AppTheme.backgroundColorLight;
+    final surface = scheme.surfaceColor ?? AppTheme.surfaceColorLight;
+    final card = scheme.cardColor ?? AppTheme.cardColorLight;
+    final muted = scheme.mutedTextColor ?? AppTheme.textMutedLight;
     
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.light,
       primaryColor: scheme.primaryColor,
       scaffoldBackgroundColor: bgColor,
+      cardColor: card,
       fontFamily: fontFamily,
       hoverColor: scheme.primaryColor.withOpacity(0.12),
-      focusColor: scheme.primaryColor.withOpacity(0.15),
+      focusColor: scheme.primaryColor.withValues(
+        alpha: scheme.highContrast ? 0.24 : 0.15,
+      ),
       highlightColor: scheme.primaryColor.withOpacity(0.15),
       splashColor: scheme.primaryColor.withOpacity(0.2),
       colorScheme: ColorScheme.light(
         primary: scheme.primaryColor,
         secondary: scheme.secondaryColor,
-        surface: AppTheme.surfaceColorLight,
+        surface: surface,
+        onSurfaceVariant: muted,
         error: AppTheme.errorColor,
         onPrimary: Colors.white,
         onSecondary: Colors.white,
@@ -877,26 +900,26 @@ extension AppThemeDynamic on AppTheme {
         onError: Colors.white,
       ),
       cardTheme: CardThemeData(
-        color: AppTheme.cardColorLight,
+        color: card,
         elevation: 1,
         shadowColor: Colors.black12,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.radiusMedium)),
       ),
-      appBarTheme: const AppBarTheme(
-        backgroundColor: AppTheme.surfaceColorLight,
+      appBarTheme: AppBarTheme(
+        backgroundColor: surface,
         elevation: 0,
         centerTitle: false,
-        iconTheme: IconThemeData(color: AppTheme.textPrimaryLight),
-        titleTextStyle: TextStyle(
+        iconTheme: const IconThemeData(color: AppTheme.textPrimaryLight),
+        titleTextStyle: const TextStyle(
           color: AppTheme.textPrimaryLight,
           fontSize: 20,
           fontWeight: FontWeight.w600,
         ),
       ),
       bottomNavigationBarTheme: BottomNavigationBarThemeData(
-        backgroundColor: AppTheme.surfaceColorLight,
+        backgroundColor: surface,
         selectedItemColor: scheme.primaryColor,
-        unselectedItemColor: AppTheme.textMutedLight,
+        unselectedItemColor: muted,
         type: BottomNavigationBarType.fixed,
         elevation: 8,
       ),
@@ -916,10 +939,11 @@ extension AppThemeDynamic on AppTheme {
         titleSmall: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: AppTheme.textSecondaryLight),
         bodyLarge: TextStyle(fontSize: 16, fontWeight: FontWeight.normal, color: AppTheme.textPrimaryLight),
         bodyMedium: TextStyle(fontSize: 14, fontWeight: FontWeight.normal, color: AppTheme.textSecondaryLight),
-        bodySmall: TextStyle(fontSize: 12, fontWeight: FontWeight.normal, color: AppTheme.textMutedLight),
         labelLarge: TextStyle(fontSize: 14, fontWeight: FontWeight.w500, color: AppTheme.textPrimaryLight),
         labelMedium: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: AppTheme.textSecondaryLight),
-        labelSmall: TextStyle(fontSize: 10, fontWeight: FontWeight.w500, color: AppTheme.textMutedLight),
+      ).copyWith(
+        bodySmall: TextStyle(fontSize: 12, fontWeight: FontWeight.normal, color: muted),
+        labelSmall: TextStyle(fontSize: 10, fontWeight: FontWeight.w500, color: muted),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
@@ -964,10 +988,10 @@ extension AppThemeDynamic on AppTheme {
           borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
           borderSide: const BorderSide(color: AppTheme.errorColor),
         ),
-        hintStyle: const TextStyle(color: AppTheme.textMutedLight),
+        hintStyle: TextStyle(color: muted),
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor: AppTheme.cardColorLight,
+        backgroundColor: card,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.radiusLarge)),
         elevation: 8,
         shadowColor: Colors.black26,
@@ -981,7 +1005,7 @@ extension AppThemeDynamic on AppTheme {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.radiusSmall)),
       ),
       snackBarTheme: SnackBarThemeData(
-        backgroundColor: AppTheme.cardColorLight,
+        backgroundColor: card,
         contentTextStyle: const TextStyle(color: AppTheme.textPrimaryLight),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.radiusMedium)),
         behavior: SnackBarBehavior.floating,

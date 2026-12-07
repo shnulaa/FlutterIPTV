@@ -17,6 +17,11 @@ class ColorSchemeManager {
     darkSunset,
     darkLavender,
     darkMidnight,
+    darkCinema,
+    darkAurora,
+    darkGraphite,
+    darkCopper,
+    darkHighContrast,
   ];
   
   // ============ 明亮模式配色方案列表 ============
@@ -27,6 +32,11 @@ class ColorSchemeManager {
     lightCoral,
     lightViolet,
     lightClassic,
+    lightSand,
+    lightMint,
+    lightGlacier,
+    lightRose,
+    lightHighContrast,
   ];
   
   /// 根据 ID 获取黑暗模式配色方案

@@ -1,163 +1,99 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+
+import '../../features/settings/providers/settings_provider.dart';
+import '../i18n/app_strings.dart';
 import '../theme/app_theme.dart';
 import '../theme/color_scheme_data.dart';
 import '../theme/color_scheme_manager.dart';
-import '../i18n/app_strings.dart';
-import '../../features/settings/providers/settings_provider.dart';
 import 'color_scheme_card.dart';
 import 'custom_color_picker_dialog.dart';
-import 'tv_focusable.dart';
 
-/// 配色方案选择对话框
-/// 根据当前主题模式显示对应的配色列表
-class ColorSchemeDialog extends StatefulWidget {
+class ColorSchemeDialog extends StatelessWidget {
   const ColorSchemeDialog({super.key});
-
-  @override
-  State<ColorSchemeDialog> createState() => _ColorSchemeDialogState();
-}
-
-class _ColorSchemeDialogState extends State<ColorSchemeDialog> {
-  final _manager = ColorSchemeManager.instance;
 
   @override
   Widget build(BuildContext context) {
     final settings = context.watch<SettingsProvider>();
     final strings = AppStrings.of(context);
-    
-    // 根据当前主题模式判断是黑暗还是明亮
-    final isDarkMode = _isDarkMode(context, settings);
-    final schemes = isDarkMode 
-        ? _manager.getAllDarkSchemes() 
-        : _manager.getAllLightSchemes();
-    final currentSchemeId = isDarkMode 
-        ? settings.darkColorScheme 
-        : settings.lightColorScheme;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final schemes = isDark
+        ? ColorSchemeManager.darkSchemes
+        : ColorSchemeManager.lightSchemes;
+    final activeId =
+        isDark ? settings.darkColorScheme : settings.lightColorScheme;
+    final title = strings?.selectColorScheme ?? 'Choose a theme skin';
 
     return Dialog(
       backgroundColor: AppTheme.getSurfaceColor(context),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+      constraints: BoxConstraints(
+        maxWidth: 920,
+        maxHeight: MediaQuery.sizeOf(context).width >= 760 ? 580 : 640,
       ),
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 600, maxHeight: 500),
-        padding: const EdgeInsets.all(24),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(18, 12, 18, 16),
         child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // 标题栏
             Row(
               children: [
                 Expanded(
-                  child: Text(
-                    strings?.selectColorScheme ?? 'Select Color Scheme',
-                    style: TextStyle(
-                      color: AppTheme.getTextPrimary(context),
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-                TVFocusable(
-                  onSelect: () => Navigator.pop(context),
-                  focusScale: 1.0,
-                  showFocusBorder: false,
-                  builder: (context, isFocused, child) {
-                    return Container(
-                      decoration: BoxDecoration(
-                        color: isFocused 
-                            ? AppTheme.getFocusBackgroundColor(context) 
-                            : Colors.transparent,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: child,
-                    );
-                  },
-                  child: IconButton(
-                    icon: const Icon(Icons.close_rounded),
-                    onPressed: () => Navigator.pop(context),
-                    color: AppTheme.getTextMuted(context),
-                  ),
+                    child: Text(title, style: theme.textTheme.headlineMedium)),
+                IconButton(
+                  tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close_rounded),
                 ),
               ],
             ),
-            const SizedBox(height: 24),
-            
-            // 配色方案网格
+            const SizedBox(height: 8),
             Expanded(
-              child: GridView.builder(
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 3,
-                  crossAxisSpacing: 16,
-                  mainAxisSpacing: 16,
-                  childAspectRatio: 1.2,
-                ),
-                itemCount: schemes.length,
-                itemBuilder: (context, index) {
-                  final scheme = schemes[index];
-                  final isSelected = scheme.id == currentSchemeId;
-                  
-                  return ColorSchemeCard(
-                    scheme: scheme,
-                    isSelected: isSelected,
-                    onTap: () => _onSchemeSelected(context, scheme, isDarkMode),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  const gap = 12.0;
+                  final width = constraints.maxWidth;
+                  final columns = width >= 680 ? 4 : (width >= 420 ? 3 : 2);
+                  final cardWidth = (width - gap * (columns - 1)) / columns;
+                  return Scrollbar(
+                    child: SingleChildScrollView(
+                      primary: true,
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: FocusTraversalGroup(
+                        child: Wrap(
+                          spacing: gap,
+                          runSpacing: gap,
+                          children: [
+                            for (final scheme in schemes)
+                              SizedBox(
+                                width: cardWidth,
+                                child: ColorSchemeCard(
+                                  key: ValueKey(scheme.id),
+                                  scheme: scheme,
+                                  isSelected: scheme.id == activeId,
+                                  onTap: () =>
+                                      _apply(context, settings, scheme, isDark),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
                   );
                 },
               ),
             ),
-            
-            const SizedBox(height: 16),
-            
-            // 自定义颜色按钮
-            TVFocusable(
-              onSelect: () => _showCustomColorPicker(context),
-              focusScale: 1.0,
-              showFocusBorder: false,
-              builder: (context, isFocused, child) {
-                return Container(
-                  width: double.infinity,
-                  decoration: BoxDecoration(
-                    border: Border.all(
-                      color: isFocused 
-                          ? AppTheme.getPrimaryColor(context).withOpacity(0.8)
-                          : AppTheme.getPrimaryColor(context),
-                      width: isFocused ? 2 : 1,
-                    ),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: child,
-                );
-              },
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  onTap: () => _showCustomColorPicker(context),
-                  borderRadius: BorderRadius.circular(10),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          Icons.palette_rounded,
-                          color: AppTheme.getPrimaryColor(context),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          strings?.customColorPicker ?? 'Custom Color Picker',
-                          style: TextStyle(
-                            color: AppTheme.getPrimaryColor(context),
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              autofocus: activeId.startsWith('custom_'),
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (context) => const CustomColorPickerDialog(),
               ),
+              icon: const Icon(Icons.palette_outlined),
+              label: Text(strings?.customColorPicker ?? 'Custom Color Picker'),
             ),
           ],
         ),
@@ -165,92 +101,30 @@ class _ColorSchemeDialogState extends State<ColorSchemeDialog> {
     );
   }
 
-  /// 显示自定义颜色选择器
-  Future<void> _showCustomColorPicker(BuildContext context) async {
-    await showDialog(
-      context: context,
-      builder: (context) => const CustomColorPickerDialog(),
-    );
-  }
-
-  /// 判断当前是否为黑暗模式
-  bool _isDarkMode(BuildContext context, SettingsProvider settings) {
-    if (settings.themeMode == 'dark') {
-      return true;
-    } else if (settings.themeMode == 'light') {
-      return false;
-    } else {
-      // 跟随系统
-      final brightness = MediaQuery.of(context).platformBrightness;
-      return brightness == Brightness.dark;
-    }
-  }
-
-  /// 处理配色方案选择
-  void _onSchemeSelected(BuildContext context, ColorSchemeData scheme, bool isDarkMode) {
-    final settings = context.read<SettingsProvider>();
+  void _apply(
+    BuildContext context,
+    SettingsProvider settings,
+    ColorSchemeData scheme,
+    bool isDark,
+  ) {
     final strings = AppStrings.of(context);
-    
-    // 根据模式调用对应的设置方法
-    if (isDarkMode) {
+    final name = AppStrings.themeLabel(context, scheme.nameKey, scheme.id);
+    final messenger = ScaffoldMessenger.of(context);
+
+    if (isDark) {
       settings.setDarkColorScheme(scheme.id);
     } else {
       settings.setLightColorScheme(scheme.id);
     }
-    
-    // 关闭对话框
+
     Navigator.pop(context);
-    
-    // 显示成功提示
-    final schemeName = _getSchemeName(context, scheme);
-    ScaffoldMessenger.of(context).showSnackBar(
+    messenger.showSnackBar(
       SnackBar(
         content: Text(
           (strings?.colorSchemeChanged ?? 'Color scheme changed to: {scheme}')
-              .replaceFirst('{scheme}', schemeName),
+              .replaceFirst('{scheme}', name),
         ),
-        backgroundColor: AppTheme.successColor,
-        duration: const Duration(seconds: 2),
       ),
     );
-  }
-
-  /// 获取配色方案名称
-  String _getSchemeName(BuildContext context, ColorSchemeData scheme) {
-    final strings = AppStrings.of(context);
-    
-    // 检查是否为自定义颜色
-    if (scheme.id.startsWith('custom_')) {
-      return strings?.colorSchemeCustom ?? 'Custom';
-    }
-    
-    switch (scheme.nameKey) {
-      case 'colorSchemeLotus':
-        return strings?.colorSchemeLotus ?? 'Lotus';
-      case 'colorSchemeOcean':
-        return strings?.colorSchemeOcean ?? 'Ocean';
-      case 'colorSchemeForest':
-        return strings?.colorSchemeForest ?? 'Forest';
-      case 'colorSchemeSunset':
-        return strings?.colorSchemeSunset ?? 'Sunset';
-      case 'colorSchemeLavender':
-        return strings?.colorSchemeLavender ?? 'Lavender';
-      case 'colorSchemeMidnight':
-        return strings?.colorSchemeMidnight ?? 'Midnight';
-      case 'colorSchemeLotusLight':
-        return strings?.colorSchemeLotusLight ?? 'Lotus Light';
-      case 'colorSchemeSky':
-        return strings?.colorSchemeSky ?? 'Sky';
-      case 'colorSchemeSpring':
-        return strings?.colorSchemeSpring ?? 'Spring';
-      case 'colorSchemeCoral':
-        return strings?.colorSchemeCoral ?? 'Coral';
-      case 'colorSchemeViolet':
-        return strings?.colorSchemeViolet ?? 'Violet';
-      case 'colorSchemeClassic':
-        return strings?.colorSchemeClassic ?? 'Classic';
-      default:
-        return scheme.id;
-    }
   }
 }

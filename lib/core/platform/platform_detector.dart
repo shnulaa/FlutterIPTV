@@ -70,6 +70,32 @@ class PlatformDetector {
     ServiceLocator.log.d('PlatformDetector: TV mode manually set to: $isTV');
   }
 
+  static Future<bool?> getLaunchOnBoot() async {
+    if (!isTV || !isAndroid) return null;
+    try {
+      return await _channel.invokeMethod<bool>('getLaunchOnBoot');
+    } on PlatformException catch (error) {
+      ServiceLocator.log.w('Could not read the TV boot setting: $error');
+    } on MissingPluginException {
+      return null;
+    }
+    return null;
+  }
+
+  static Future<bool> setLaunchOnBoot(bool enabled) async {
+    if (!isTV || !isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>(
+            'setLaunchOnBoot', {'enabled': enabled}) ??
+          false;
+    } on PlatformException catch (error) {
+      ServiceLocator.log.w('Could not change the TV boot setting: $error');
+    } on MissingPluginException {
+      return false;
+    }
+    return false;
+  }
+
   /// Get appropriate grid count based on platform
   static int getGridCrossAxisCount(double screenWidth) {
     if (_isTV || isDesktop) {

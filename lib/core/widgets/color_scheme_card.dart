@@ -1,16 +1,11 @@
 import 'package:flutter/material.dart';
+
+import '../i18n/app_strings.dart';
 import '../theme/app_theme.dart';
 import '../theme/color_scheme_data.dart';
-import '../i18n/app_strings.dart';
 import 'tv_focusable.dart';
 
-/// 配色方案卡片组件
-/// 显示单个配色方案的预览和名称
 class ColorSchemeCard extends StatelessWidget {
-  final ColorSchemeData scheme;
-  final bool isSelected;
-  final VoidCallback onTap;
-
   const ColorSchemeCard({
     super.key,
     required this.scheme,
@@ -18,119 +13,186 @@ class ColorSchemeCard extends StatelessWidget {
     required this.onTap,
   });
 
-  String _getColorSchemeName(BuildContext context) {
-    final strings = AppStrings.of(context);
-    switch (scheme.nameKey) {
-      case 'colorSchemeLotus':
-        return strings?.colorSchemeLotus ?? 'Lotus';
-      case 'colorSchemeOcean':
-        return strings?.colorSchemeOcean ?? 'Ocean';
-      case 'colorSchemeForest':
-        return strings?.colorSchemeForest ?? 'Forest';
-      case 'colorSchemeSunset':
-        return strings?.colorSchemeSunset ?? 'Sunset';
-      case 'colorSchemeLavender':
-        return strings?.colorSchemeLavender ?? 'Lavender';
-      case 'colorSchemeMidnight':
-        return strings?.colorSchemeMidnight ?? 'Midnight';
-      case 'colorSchemeLotusLight':
-        return strings?.colorSchemeLotusLight ?? 'Lotus Light';
-      case 'colorSchemeSky':
-        return strings?.colorSchemeSky ?? 'Sky';
-      case 'colorSchemeSpring':
-        return strings?.colorSchemeSpring ?? 'Spring';
-      case 'colorSchemeCoral':
-        return strings?.colorSchemeCoral ?? 'Coral';
-      case 'colorSchemeViolet':
-        return strings?.colorSchemeViolet ?? 'Violet';
-      case 'colorSchemeClassic':
-        return strings?.colorSchemeClassic ?? 'Classic';
-      default:
-        return scheme.id;
-    }
-  }
+  final ColorSchemeData scheme;
+  final bool isSelected;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return TVFocusable(
-      onSelect: onTap,
-      focusScale: 1.0,
-      showFocusBorder: false,
-      builder: (context, isFocused, child) {
-        return AnimatedContainer(
-          duration: AppTheme.animationFast,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: isSelected
-                  ? Colors.white
-                  : (isFocused ? scheme.primaryColor : Colors.transparent),
-              width: isSelected ? 3 : (isFocused ? 2 : 0),
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final name = AppStrings.themeLabel(context, scheme.nameKey, scheme.id);
+    final description =
+        AppStrings.themeLabel(context, scheme.descriptionKey, '');
+    final borderRadius = BorderRadius.circular(14);
+
+    return Semantics(
+      button: true,
+      selected: isSelected,
+      child: TVFocusable(
+        onSelect: onTap,
+        autofocus: isSelected,
+        focusScale: 1.0,
+        showFocusBorder: false,
+        builder: (context, isFocused, child) {
+          final borderColor = isFocused || isSelected
+              ? theme.colorScheme.primary
+              : AppTheme.getGlassBorderColor(context);
+          return DecoratedBox(
+            decoration: BoxDecoration(
+              color: isFocused
+                  ? Color.alphaBlend(theme.focusColor, theme.cardColor)
+                  : theme.cardColor,
+              borderRadius: borderRadius,
+              border: Border.all(color: borderColor, width: isFocused ? 3 : 1),
             ),
-            boxShadow: isFocused
-                ? [
-                    BoxShadow(
-                      color: scheme.primaryColor.withOpacity(0.4),
-                      blurRadius: 12,
-                      spreadRadius: 2,
-                    ),
-                  ]
-                : null,
-          ),
-          child: child,
-        );
-      },
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
-        child: Container(
-          height: 100,
-          decoration: BoxDecoration(
-            gradient: scheme.gradient,
-            borderRadius: BorderRadius.circular(12),
-          ),
+            child: child,
+          );
+        },
+        child: Padding(
+          padding: const EdgeInsets.all(10),
           child: Column(
-            mainAxisAlignment: MainAxisAlignment.end,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // 渐变色预览区域（占70%）
-              const Spacer(flex: 7),
-              
-              // 名称和选中指示器区域（占30%）
-              Container(
-                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
-                decoration: BoxDecoration(
-                  color: Colors.black.withOpacity(0.5),
-                  borderRadius: const BorderRadius.only(
-                    bottomLeft: Radius.circular(12),
-                    bottomRight: Radius.circular(12),
+              ExcludeSemantics(
+                child: _SchemePreview(
+                  background: scheme.backgroundColor ??
+                      (isDark
+                          ? AppTheme.backgroundColorDark
+                          : AppTheme.backgroundColorLight),
+                  surface: scheme.surfaceColor ??
+                      (isDark
+                          ? AppTheme.surfaceColorDark
+                          : AppTheme.surfaceColorLight),
+                  card: scheme.cardColor ??
+                      (isDark
+                          ? AppTheme.cardColorDark
+                          : AppTheme.cardColorLight),
+                  gradient: LinearGradient(
+                    colors: [
+                      scheme.filledAccent(
+                          scheme.primaryColor, theme.brightness),
+                      scheme.filledAccent(
+                          scheme.secondaryColor, theme.brightness),
+                    ],
                   ),
+                  accent: scheme.primaryColor,
                 ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: Text(
-                        _getColorSchemeName(context),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium,
                     ),
-                    if (isSelected)
-                      const Icon(
-                        Icons.check_circle,
-                        color: Colors.white,
-                        size: 20,
-                      ),
-                  ],
-                ),
+                  ),
+                  if (isSelected)
+                    Icon(
+                      Icons.check_circle_rounded,
+                      size: 18,
+                      color: theme.colorScheme.primary,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 2),
+              Text(
+                description,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall,
               ),
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _SchemePreview extends StatelessWidget {
+  const _SchemePreview({
+    required this.background,
+    required this.surface,
+    required this.card,
+    required this.gradient,
+    required this.accent,
+  });
+
+  final Color background;
+  final Color surface;
+  final Color card;
+  final Gradient gradient;
+  final Color accent;
+
+  @override
+  Widget build(BuildContext context) {
+    final outline = AppTheme.getGlassBorderColor(context);
+    return Container(
+      height: 66,
+      padding: const EdgeInsets.all(6),
+      decoration: BoxDecoration(
+        color: background,
+        border: Border.all(color: outline),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            width: 20,
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: surface,
+              borderRadius: BorderRadius.circular(4),
+            ),
+            alignment: Alignment.topCenter,
+            child: _previewBlock(height: 5, color: accent),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _previewBlock(height: 12, gradient: gradient),
+                const SizedBox(height: 5),
+                Expanded(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                          child: _previewBlock(color: card, outline: outline)),
+                      const SizedBox(width: 4),
+                      Expanded(child: _previewBlock(color: card)),
+                      const SizedBox(width: 4),
+                      Expanded(child: _previewBlock(color: card)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _previewBlock({
+    double? height,
+    Color? color,
+    Color? outline,
+    Gradient? gradient,
+  }) {
+    return Container(
+      height: height,
+      decoration: BoxDecoration(
+        color: color,
+        gradient: gradient,
+        border: outline == null ? null : Border.all(color: outline),
+        borderRadius: BorderRadius.circular(3),
       ),
     );
   }

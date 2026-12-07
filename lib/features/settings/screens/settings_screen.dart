@@ -106,6 +106,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     final content = Consumer<SettingsProvider>(
       builder: (context, settings, _) {
+        final launchOnBoot = settings.launchOnBoot;
         return ListView(
           padding: const EdgeInsets.all(20),
           children: [
@@ -133,7 +134,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               _buildDivider(),
               _buildSelectTile(
                 context,
-                title: AppStrings.of(context)?.colorScheme ?? 'Color Scheme',
+                title: AppStrings.of(context)?.colorScheme ?? 'Theme Skins',
                 subtitle: _getCurrentColorSchemeName(context, settings),
                 icon: Icons.color_lens_rounded,
                 onTap: () => _showColorSchemeDialog(context),
@@ -202,10 +203,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
               icon: Icons.play_circle_outline_rounded,
               initiallyExpanded: false,
               children: [
+              if (isAndroid && PlatformDetector.isTV && launchOnBoot != null) ...[
+                _buildSwitchTile(
+                  context,
+                  title: AppStrings.of(context)?.launchOnBoot ??
+                      'Open app on TV boot',
+                  subtitle: AppStrings.of(context)?.launchOnBootSubtitle ??
+                      'Try to open Lotus IPTV after a full TV startup if the device allows it',
+                  icon: Icons.power_settings_new_rounded,
+                  value: launchOnBoot,
+                  onChanged: (value) async {
+                    if (settings.changingLaunchOnBoot) return;
+                    final updated = await settings.setLaunchOnBoot(value);
+                    if (!updated && context.mounted) {
+                      _showError(context, AppStrings.of(context)?.launchOnBootFailed ??
+                          'Could not change the launch on boot setting');
+                    }
+                  },
+                ),
+                _buildDivider(),
+              ],
               _buildSwitchTile(
                 context,
                 title: AppStrings.of(context)?.autoPlay ?? 'Auto-play',
-                subtitle: AppStrings.of(context)?.autoPlaySubtitle ?? 'Automatically start playback when selecting a channel',
+                subtitle: AppStrings.of(context)?.autoPlaySubtitle ?? 'Continue playback after the app opens',
                 icon: Icons.play_circle_outline_rounded,
                 value: settings.autoPlay,
                 onChanged: (value) {
@@ -934,58 +955,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return strings?.english ?? 'English';
   }
 
-  String _getCurrentColorSchemeName(BuildContext context, SettingsProvider settings) {
-    final strings = AppStrings.of(context);
+  String _getCurrentColorSchemeName(
+      BuildContext context, SettingsProvider settings) {
     final manager = ColorSchemeManager.instance;
-    
-    // 判断当前是黑暗还是明亮模式
-    final isDarkMode = _isDarkMode(context, settings);
-    final schemeId = isDarkMode ? settings.darkColorScheme : settings.lightColorScheme;
-    final scheme = isDarkMode 
-        ? manager.getDarkScheme(schemeId) 
-        : manager.getLightScheme(schemeId);
-    
-    // 返回配色名称
-    switch (scheme.nameKey) {
-      case 'colorSchemeLotus':
-        return strings?.colorSchemeLotus ?? 'Lotus';
-      case 'colorSchemeOcean':
-        return strings?.colorSchemeOcean ?? 'Ocean';
-      case 'colorSchemeForest':
-        return strings?.colorSchemeForest ?? 'Forest';
-      case 'colorSchemeSunset':
-        return strings?.colorSchemeSunset ?? 'Sunset';
-      case 'colorSchemeLavender':
-        return strings?.colorSchemeLavender ?? 'Lavender';
-      case 'colorSchemeMidnight':
-        return strings?.colorSchemeMidnight ?? 'Midnight';
-      case 'colorSchemeLotusLight':
-        return strings?.colorSchemeLotusLight ?? 'Lotus Light';
-      case 'colorSchemeSky':
-        return strings?.colorSchemeSky ?? 'Sky';
-      case 'colorSchemeSpring':
-        return strings?.colorSchemeSpring ?? 'Spring';
-      case 'colorSchemeCoral':
-        return strings?.colorSchemeCoral ?? 'Coral';
-      case 'colorSchemeViolet':
-        return strings?.colorSchemeViolet ?? 'Violet';
-      case 'colorSchemeClassic':
-        return strings?.colorSchemeClassic ?? 'Classic';
-      default:
-        return scheme.id;
-    }
-  }
-
-  bool _isDarkMode(BuildContext context, SettingsProvider settings) {
-    if (settings.themeMode == 'dark') {
-      return true;
-    } else if (settings.themeMode == 'light') {
-      return false;
-    } else {
-      // 跟随系统
-      final brightness = MediaQuery.of(context).platformBrightness;
-      return brightness == Brightness.dark;
-    }
+    final scheme = Theme.of(context).brightness == Brightness.dark
+        ? manager.getDarkScheme(settings.darkColorScheme)
+        : manager.getLightScheme(settings.lightColorScheme);
+    return AppStrings.themeLabel(context, scheme.nameKey, scheme.id);
   }
 
   void _showColorSchemeDialog(BuildContext context) {

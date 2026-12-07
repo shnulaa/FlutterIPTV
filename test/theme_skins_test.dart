@@ -1,0 +1,140 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_iptv/core/i18n/app_strings.dart';
+import 'package:flutter_iptv/core/services/service_locator.dart';
+import 'package:flutter_iptv/core/theme/app_theme.dart';
+import 'package:flutter_iptv/core/theme/color_scheme_manager.dart';
+import 'package:flutter_iptv/core/widgets/color_scheme_dialog.dart';
+import 'package:flutter_iptv/features/settings/providers/settings_provider.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('new skins keep text and filled controls legible', () {
+    final dark = ColorSchemeManager.darkSchemes;
+    final light = ColorSchemeManager.lightSchemes;
+
+    expect(dark, hasLength(11));
+    expect(light, hasLength(11));
+    expect(
+        {...dark.map((s) => s.id), ...light.map((s) => s.id)}, hasLength(22));
+
+    for (final skin
+        in [...dark, ...light].where((s) => s.surfaceColor != null)) {
+      final theme = dark.contains(skin)
+          ? AppThemeDynamic.getDarkTheme(skin.id)
+          : AppThemeDynamic.getLightTheme(skin.id);
+      final colors = theme.colorScheme;
+      expect(theme.scaffoldBackgroundColor, skin.backgroundColor);
+      expect(colors.surface, skin.surfaceColor);
+      expect(theme.cardTheme.color, skin.cardColor);
+      for (final background in [
+        theme.scaffoldBackgroundColor,
+        colors.surface,
+        theme.cardColor,
+      ]) {
+        expect(
+            contrast(colors.onSurface, background), greaterThanOrEqualTo(4.5),
+            reason: skin.id);
+        expect(contrast(colors.onSurfaceVariant, background),
+            greaterThanOrEqualTo(4.5),
+            reason: skin.id);
+        expect(contrast(colors.primary, background), greaterThanOrEqualTo(3),
+            reason: skin.id);
+      }
+      expect(contrast(Colors.white, colors.primaryContainer),
+          greaterThanOrEqualTo(4.5),
+          reason: skin.id);
+      expect(contrast(Colors.white, colors.secondaryContainer),
+          greaterThanOrEqualTo(4.5),
+          reason: skin.id);
+    }
+
+    expect(
+      AppThemeDynamic.getDarkTheme('ocean').scaffoldBackgroundColor,
+      AppTheme.backgroundColorDark,
+    );
+    expect(
+      AppThemeDynamic.getLightTheme('custom_ff006060').colorScheme.primary,
+      const Color(0xFF006060),
+    );
+  });
+
+  testWidgets(
+      'chooses a dark skin by remote and a light skin on a compact screen',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    PackageInfo.setMockInitialValues(
+      appName: 'Lotus IPTV',
+      packageName: 'com.flutteriptv.flutter_iptv',
+      version: '1.5.32',
+      buildNumber: '192',
+      buildSignature: '',
+    );
+    await ServiceLocator.initPrefs();
+    final settings = SettingsProvider();
+    addTearDown(settings.dispose);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.binding.setSurfaceSize(const Size(1280, 720));
+    await tester.pumpWidget(ChangeNotifierProvider.value(
+      value: settings,
+      child: Consumer<SettingsProvider>(
+        builder: (context, settings, _) => MaterialApp(
+          localizationsDelegates: const [AppStrings.delegate],
+          theme: AppThemeDynamic.getLightTheme(settings.lightColorScheme),
+          darkTheme: AppThemeDynamic.getDarkTheme(settings.darkColorScheme),
+          themeMode:
+              settings.themeMode == 'light' ? ThemeMode.light : ThemeMode.dark,
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => const ColorSchemeDialog(),
+                ),
+                child: const Text('Open picker'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ));
+
+    await tester.tap(find.text('Open picker'));
+    await tester.pumpAndSettle();
+    expect(find.text('Cinema'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(settings.darkColorScheme, 'cinema');
+    expect(ServiceLocator.prefs.getString('dark_color_scheme'), 'cinema');
+
+    await settings.setThemeMode('light');
+    await tester.binding.setSurfaceSize(const Size(360, 640));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open picker'));
+    await tester.pumpAndSettle();
+    final mint = find.byKey(const ValueKey('mint'));
+    await tester.ensureVisible(mint);
+    await tester.pumpAndSettle();
+    await tester.tap(mint);
+    await tester.pumpAndSettle();
+    expect(settings.lightColorScheme, 'mint');
+    expect(ServiceLocator.prefs.getString('light_color_scheme'), 'mint');
+    expect(tester.takeException(), isNull);
+  });
+}
+
+double contrast(Color first, Color second) {
+  final a = first.computeLuminance() + 0.05;
+  final b = second.computeLuminance() + 0.05;
+  return a > b ? a / b : b / a;
+}

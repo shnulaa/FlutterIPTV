@@ -129,7 +129,7 @@ Download the latest version from [Releases Page](https://github.com/shnulaa/Flut
 ## ✨ Features
 
 ### 🎨 Multi-Color Theme System
-- **12 Preset Color Schemes**: 6 dark themes + 6 light themes
+- **22 preset theme skins** with 11 dark and 11 light options, including high-contrast skins
 - **Dynamic Theme Switching**: Change colors across entire UI instantly
 - **Color Schemes**: Lotus Pink, Ocean Blue, Forest Green, Sunset Orange, Royal Purple, Cherry Red
 - Glassmorphism style cards for desktop/mobile

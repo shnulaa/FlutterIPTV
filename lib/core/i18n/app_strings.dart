@@ -59,6 +59,9 @@ class AppStrings {
   String get addFavorites => _localizedValues['addFavorites']!;
   String get channelInfo => _localizedValues['channelInfo']!;
   String get playback => _localizedValues['playback']!;
+  String get launchOnBoot => _localizedValues['launchOnBoot']!;
+  String get launchOnBootSubtitle => _localizedValues['launchOnBootSubtitle']!;
+  String get launchOnBootFailed => _localizedValues['launchOnBootFailed']!;
   String get autoPlay => _localizedValues['autoPlay']!;
   String get autoPlaySubtitle => _localizedValues['autoPlaySubtitle']!;
   String get hardwareDecoding => _localizedValues['hardwareDecoding']!;
@@ -521,6 +524,11 @@ class AppStrings {
   // Color scheme strings
   String get colorScheme => _localizedValues['colorScheme']!;
   String get selectColorScheme => _localizedValues['selectColorScheme']!;
+  static String themeLabel(BuildContext context, String key, String fallback) {
+    return of(context)?._localizedValues[key] ??
+        _AppStringsDelegate._enValues[key] ??
+        fallback;
+  }
   String get colorSchemeLotus => _localizedValues['colorSchemeLotus']!;
   String get colorSchemeOcean => _localizedValues['colorSchemeOcean']!;
   String get colorSchemeForest => _localizedValues['colorSchemeForest']!;
@@ -711,6 +719,9 @@ class _AppStringsDelegate extends LocalizationsDelegate<AppStrings> {
     'addFavorites': '添加到收藏',
     'channelInfo': '频道信息',
     'playback': '播放',
+    'launchOnBoot': '开机时打开应用',
+    'launchOnBootSubtitle': '电视整机启动后尝试打开 Lotus IPTV，是否生效取决于设备系统',
+    'launchOnBootFailed': '无法更改开机启动设置',
     'autoPlay': '启动时自动播放',
     'autoPlaySubtitle': '应用启动后自动继续播放上次观看的内容',
     'hardwareDecoding': '硬件解码',
@@ -1064,8 +1075,27 @@ class _AppStringsDelegate extends LocalizationsDelegate<AppStrings> {
     'themeChangedMessage': '主题已切换: {theme}',
     'defaultVersion': '默认版本',
     // Color scheme strings
-    'colorScheme': '配色方案',
-    'selectColorScheme': '选择配色方案',
+    'colorScheme': '主题皮肤',
+    'selectColorScheme': '选择主题皮肤',
+    'colorSchemeCinema': '影院',
+    'colorSchemeAurora': '极光',
+    'colorSchemeGraphite': '石墨',
+    'colorSchemeCopper': '暖铜',
+    'colorSchemeHighContrast': '高对比度',
+    'colorSchemeSand': '浅沙',
+    'colorSchemeMint': '薄荷',
+    'colorSchemeGlacier': '冰川',
+    'colorSchemeRose': '雾玫瑰',
+    'colorSchemeDescCinema': '深紫黑底 · 琥珀金',
+    'colorSchemeDescAurora': '深青底 · 薄荷绿',
+    'colorSchemeDescGraphite': '石墨灰底 · 银灰',
+    'colorSchemeDescCopper': '暖棕底 · 铜橙',
+    'colorSchemeDescHighContrastDark': '纯黑底 · 明黄焦点',
+    'colorSchemeDescSand': '暖米色底 · 焦糖棕',
+    'colorSchemeDescMint': '浅绿底 · 深青绿',
+    'colorSchemeDescGlacier': '冰蓝底 · 靛蓝',
+    'colorSchemeDescRose': '浅粉底 · 玫瑰红',
+    'colorSchemeDescHighContrastLight': '纯白底 · 深蓝焦点',
     'colorSchemeLotus': '莲花',
     'colorSchemeOcean': '海洋',
     'colorSchemeForest': '森林',
@@ -1261,6 +1291,10 @@ class _AppStringsDelegate extends LocalizationsDelegate<AppStrings> {
     'addFavorites': 'Add to Favorites',
     'channelInfo': 'Channel Info',
     'playback': 'Playback',
+    'launchOnBoot': 'Open app on TV boot',
+    'launchOnBootSubtitle':
+        'Try to open Lotus IPTV after a full TV startup if the device allows it',
+    'launchOnBootFailed': 'Could not change the launch on boot setting',
     'autoPlay': 'Auto-play on Startup',
     'autoPlaySubtitle':
         'Automatically continue playing last watched content when app starts',
@@ -1644,8 +1678,27 @@ class _AppStringsDelegate extends LocalizationsDelegate<AppStrings> {
     'themeChangedMessage': 'Theme changed: {theme}',
     'defaultVersion': 'Default version',
     // Color scheme strings
-    'colorScheme': 'Color Scheme',
-    'selectColorScheme': 'Select Color Scheme',
+    'colorScheme': 'Theme Skins',
+    'selectColorScheme': 'Choose a theme skin',
+    'colorSchemeCinema': 'Cinema',
+    'colorSchemeAurora': 'Aurora',
+    'colorSchemeGraphite': 'Graphite',
+    'colorSchemeCopper': 'Copper',
+    'colorSchemeHighContrast': 'High Contrast',
+    'colorSchemeSand': 'Sand',
+    'colorSchemeMint': 'Mint',
+    'colorSchemeGlacier': 'Glacier',
+    'colorSchemeRose': 'Rose Mist',
+    'colorSchemeDescCinema': 'Plum black with amber accents',
+    'colorSchemeDescAurora': 'Deep teal with mint accents',
+    'colorSchemeDescGraphite': 'Charcoal with silver accents',
+    'colorSchemeDescCopper': 'Warm brown with copper accents',
+    'colorSchemeDescHighContrastDark': 'Black with bright yellow focus',
+    'colorSchemeDescSand': 'Warm ivory with caramel accents',
+    'colorSchemeDescMint': 'Pale green with deep teal accents',
+    'colorSchemeDescGlacier': 'Ice blue with indigo accents',
+    'colorSchemeDescRose': 'Soft pink with deep rose accents',
+    'colorSchemeDescHighContrastLight': 'White with deep blue focus',
     'colorSchemeLotus': 'Lotus',
     'colorSchemeOcean': 'Ocean',
     'colorSchemeForest': 'Forest',

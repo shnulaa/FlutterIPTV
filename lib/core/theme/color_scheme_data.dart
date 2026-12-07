@@ -15,8 +15,11 @@ class ColorSchemeData {
   /// 主色2（渐变结束色）
   final Color secondaryColor;
   
-  /// 背景色（仅明亮模式需要）
   final Color? backgroundColor;
+  final Color? surfaceColor;
+  final Color? cardColor;
+  final Color? mutedTextColor;
+  final bool highContrast;
   
   /// 特点描述的国际化键
   final String descriptionKey;
@@ -27,8 +30,18 @@ class ColorSchemeData {
     required this.primaryColor,
     required this.secondaryColor,
     this.backgroundColor,
+    this.surfaceColor,
+    this.cardColor,
+    this.mutedTextColor,
+    this.highContrast = false,
     required this.descriptionKey,
   });
+
+  // Filled controls and gradients use white labels throughout the app.
+  Color filledAccent(Color accent, Brightness brightness) {
+    if (surfaceColor == null || brightness == Brightness.light) return accent;
+    return Color.alphaBlend(const Color(0x80000000), accent);
+  }
   
   /// 获取渐变色
   LinearGradient get gradient => LinearGradient(
@@ -114,6 +127,67 @@ const darkMidnight = ColorSchemeData(
   descriptionKey: 'colorSchemeDescMidnight',
 );
 
+const darkCinema = ColorSchemeData(
+  id: 'cinema',
+  nameKey: 'colorSchemeCinema',
+  primaryColor: Color(0xFFF4BB63),
+  secondaryColor: Color(0xFFE58D94),
+  backgroundColor: Color(0xFF100D14),
+  surfaceColor: Color(0xFF19131F),
+  cardColor: Color(0xFF251B2B),
+  mutedTextColor: Color(0xFFBCACBF),
+  descriptionKey: 'colorSchemeDescCinema',
+);
+
+const darkAurora = ColorSchemeData(
+  id: 'aurora',
+  nameKey: 'colorSchemeAurora',
+  primaryColor: Color(0xFF79EDC2),
+  secondaryColor: Color(0xFF83B8FF),
+  backgroundColor: Color(0xFF071817),
+  surfaceColor: Color(0xFF0D2424),
+  cardColor: Color(0xFF17322F),
+  mutedTextColor: Color(0xFFA8C5C0),
+  descriptionKey: 'colorSchemeDescAurora',
+);
+
+const darkGraphite = ColorSchemeData(
+  id: 'graphite',
+  nameKey: 'colorSchemeGraphite',
+  primaryColor: Color(0xFFD4DCE6),
+  secondaryColor: Color(0xFFA7B5C8),
+  backgroundColor: Color(0xFF121416),
+  surfaceColor: Color(0xFF1C2024),
+  cardColor: Color(0xFF292E34),
+  mutedTextColor: Color(0xFFB5BCC6),
+  descriptionKey: 'colorSchemeDescGraphite',
+);
+
+const darkCopper = ColorSchemeData(
+  id: 'copper',
+  nameKey: 'colorSchemeCopper',
+  primaryColor: Color(0xFFFFAE85),
+  secondaryColor: Color(0xFFDE9B78),
+  backgroundColor: Color(0xFF1B100C),
+  surfaceColor: Color(0xFF291B14),
+  cardColor: Color(0xFF38271E),
+  mutedTextColor: Color(0xFFCAB2A5),
+  descriptionKey: 'colorSchemeDescCopper',
+);
+
+const darkHighContrast = ColorSchemeData(
+  id: 'high-contrast-dark',
+  nameKey: 'colorSchemeHighContrast',
+  primaryColor: Color(0xFFFFDF63),
+  secondaryColor: Color(0xFFFFC46B),
+  backgroundColor: Colors.black,
+  surfaceColor: Color(0xFF101010),
+  cardColor: Color(0xFF1A1A1A),
+  mutedTextColor: Color(0xFFE3E3E3),
+  highContrast: true,
+  descriptionKey: 'colorSchemeDescHighContrastDark',
+);
+
 // ============ 明亮模式配色方案 ============
 
 /// Lotus Light（莲花亮色）- 粉紫渐变 + 浅灰白背景
@@ -174,4 +248,65 @@ const lightClassic = ColorSchemeData(
   secondaryColor: Color(0xFF334155),
   backgroundColor: Color(0xFFFFFFFF),
   descriptionKey: 'colorSchemeDescClassic',
+);
+
+const lightSand = ColorSchemeData(
+  id: 'sand',
+  nameKey: 'colorSchemeSand',
+  primaryColor: Color(0xFF7C3D21),
+  secondaryColor: Color(0xFF6D4829),
+  backgroundColor: Color(0xFFF1E7D7),
+  surfaceColor: Color(0xFFFAF1E3),
+  cardColor: Color(0xFFFFF8EE),
+  mutedTextColor: Color(0xFF685447),
+  descriptionKey: 'colorSchemeDescSand',
+);
+
+const lightMint = ColorSchemeData(
+  id: 'mint',
+  nameKey: 'colorSchemeMint',
+  primaryColor: Color(0xFF145E51),
+  secondaryColor: Color(0xFF305876),
+  backgroundColor: Color(0xFFE4F1EA),
+  surfaceColor: Color(0xFFF1F8F3),
+  cardColor: Color(0xFFFAFFFC),
+  mutedTextColor: Color(0xFF435F56),
+  descriptionKey: 'colorSchemeDescMint',
+);
+
+const lightGlacier = ColorSchemeData(
+  id: 'glacier',
+  nameKey: 'colorSchemeGlacier',
+  primaryColor: Color(0xFF254D80),
+  secondaryColor: Color(0xFF463E75),
+  backgroundColor: Color(0xFFE7EEF8),
+  surfaceColor: Color(0xFFF1F5FC),
+  cardColor: Color(0xFFFCFDFF),
+  mutedTextColor: Color(0xFF4F5C70),
+  descriptionKey: 'colorSchemeDescGlacier',
+);
+
+const lightRose = ColorSchemeData(
+  id: 'rose',
+  nameKey: 'colorSchemeRose',
+  primaryColor: Color(0xFF873A54),
+  secondaryColor: Color(0xFF694575),
+  backgroundColor: Color(0xFFF4E7EA),
+  surfaceColor: Color(0xFFFCF1F4),
+  cardColor: Color(0xFFFFF9FC),
+  mutedTextColor: Color(0xFF69515A),
+  descriptionKey: 'colorSchemeDescRose',
+);
+
+const lightHighContrast = ColorSchemeData(
+  id: 'high-contrast-light',
+  nameKey: 'colorSchemeHighContrast',
+  primaryColor: Color(0xFF183D89),
+  secondaryColor: Color(0xFF181818),
+  backgroundColor: Colors.white,
+  surfaceColor: Color(0xFFF7F7F7),
+  cardColor: Color(0xFFEDEDED),
+  mutedTextColor: Color(0xFF303030),
+  highContrast: true,
+  descriptionKey: 'colorSchemeDescHighContrastLight',
 );

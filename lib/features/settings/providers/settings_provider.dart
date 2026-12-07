@@ -80,6 +80,8 @@ class SettingsProvider extends ChangeNotifier {
   bool _parentalControl = false;
   String? _parentalPin;
   bool _autoPlay = false;
+  bool? _launchOnBoot;
+  bool _changingLaunchOnBoot = false;
   bool _rememberLastChannel = true;
   int? _lastChannelId;
   TvPlaybackResume? _tvPlaybackResume;
@@ -131,6 +133,8 @@ class SettingsProvider extends ChangeNotifier {
   String? get epgUrl => _epgUrl;
   bool get parentalControl => _parentalControl;
   bool get autoPlay => _autoPlay;
+  bool? get launchOnBoot => _launchOnBoot;
+  bool get changingLaunchOnBoot => _changingLaunchOnBoot;
   bool get rememberLastChannel => _rememberLastChannel;
   int? get lastChannelId => _lastChannelId;
   TvPlaybackResume? get tvPlaybackResume => _tvPlaybackResume;
@@ -175,6 +179,9 @@ class SettingsProvider extends ChangeNotifier {
   SettingsProvider() {
     _loadSettings();
     _checkVersionUpdate();
+    if (PlatformDetector.isTV && PlatformDetector.isAndroid) {
+      _loadLaunchOnBoot();
+    }
   }
 
   Future<void> _loadSettings() async {
@@ -504,6 +511,25 @@ class SettingsProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _loadLaunchOnBoot() async {
+    _launchOnBoot = await PlatformDetector.getLaunchOnBoot();
+    if (_launchOnBoot != null && hasListeners) notifyListeners();
+  }
+
+  Future<bool> setLaunchOnBoot(bool enabled) async {
+    if (_launchOnBoot == null || _changingLaunchOnBoot) return false;
+
+    _changingLaunchOnBoot = true;
+    try {
+      if (!await PlatformDetector.setLaunchOnBoot(enabled)) return false;
+      _launchOnBoot = enabled;
+      if (hasListeners) notifyListeners();
+      return true;
+    } finally {
+      _changingLaunchOnBoot = false;
+    }
+  }
+
   Future<void> setRememberLastChannel(bool enabled) async {
     _rememberLastChannel = enabled;
     await _saveSettings();
@@ -802,6 +828,7 @@ class SettingsProvider extends ChangeNotifier {
 
   // Reset all settings to defaults
   Future<void> resetSettings() async {
+    if (_launchOnBoot == true) await setLaunchOnBoot(false);
     _themeMode = 'dark';
     _autoRefresh = false;
     _refreshInterval = 24;

@@ -99,10 +99,12 @@ class _ChannelCardState extends State<ChannelCard> {
       focusScale: isTV ? 1.0 : 1.03, // TV端不缩放
       showFocusBorder: false,
       builder: (context, isFocused, child) {
-        final isDark = Theme.of(context).brightness == Brightness.dark;
+        final card = AppTheme.getCardColor(context);
         return Container(
           decoration: BoxDecoration(
-            color: isFocused ? (isDark ? const Color(0xFF1E1E2E) : const Color(0xFFE8E0F0)) : AppTheme.getCardColor(context),
+            color: isFocused
+                ? Color.alphaBlend(AppTheme.getFocusBackgroundColor(context), card)
+                : card,
             borderRadius: BorderRadius.circular(AppTheme.radiusMedium),
             border: Border.all(
               color: isFocused
