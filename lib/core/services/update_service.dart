@@ -9,12 +9,25 @@ import '../models/app_update.dart';
 import 'service_locator.dart';
 
 class UpdateService {
+  UpdateService({
+    Future<Directory> Function()? temporaryDirectory,
+    Uri? versionUri,
+    Duration downloadTimeout = const Duration(seconds: 15),
+  })  : _temporaryDirectory = temporaryDirectory ?? getTemporaryDirectory,
+        _versionUri = versionUri ?? Uri.parse(_versionJsonUrl),
+        _downloadTimeout = downloadTimeout;
+
+  final Future<Directory> Function() _temporaryDirectory;
+  final Uri _versionUri;
+  final Duration _downloadTimeout;
   // 使用 GitHub Pages 静态文件，无请求次数限制
   // static const String _versionJsonUrl = 'https://shnulaa.github.io/FlutterIPTV/version.json';
   // static const String _githubReleasesUrl = 'https://github.com/shnulaa/FlutterIPTV/releases';
 
-  static const String _versionJsonUrl = 'https://hk.gh-proxy.org/https://raw.githubusercontent.com/shnulaa/FlutterIPTV/main/docs/version.json';
-  static const String _githubReleasesUrl = 'https://github.com/shnulaa/FlutterIPTV/releases';
+  static const String _versionJsonUrl =
+      'https://hk.gh-proxy.org/https://raw.githubusercontent.com/shnulaa/FlutterIPTV/main/docs/version.json';
+  static const String _githubReleasesUrl =
+      'https://github.com/shnulaa/FlutterIPTV/releases';
 
   // 检查更新的间隔时间（小时）
   static const int _checkUpdateInterval = 24;
@@ -29,7 +42,8 @@ class UpdateService {
       if (!forceCheck) {
         final lastCheck = await _getLastUpdateCheckTime();
         final now = DateTime.now();
-        if (lastCheck != null && now.difference(lastCheck).inHours < _checkUpdateInterval) {
+        if (lastCheck != null &&
+            now.difference(lastCheck).inHours < _checkUpdateInterval) {
           ServiceLocator.log.d('UPDATE: 距离上次检查不足24小时，跳过本次检查');
           return null;
         }
@@ -43,6 +57,7 @@ class UpdateService {
       final latestRelease = await _fetchLatestRelease();
       if (latestRelease == null) {
         ServiceLocator.log.d('UPDATE: 无法获取最新发布信息');
+        if (forceCheck) throw const HttpException('无法获取最新版本信息');
         return null;
       }
 
@@ -60,6 +75,7 @@ class UpdateService {
       }
     } catch (e) {
       ServiceLocator.log.d('UPDATE: 检查更新时发生错误: $e');
+      if (forceCheck) rethrow;
       return null;
     }
   }
@@ -80,9 +96,9 @@ class UpdateService {
     try {
       final userAgent = ServiceLocator.settings?.userAgent ?? 'Wget/1.21.3';
       ServiceLocator.log.d('UPDATE: 检查更新 User-Agent: $userAgent');
-      
+
       final response = await http.get(
-        Uri.parse(_versionJsonUrl),
+        _versionUri,
         headers: {
           'User-Agent': userAgent,
           'Cache-Control': 'no-cache',
@@ -129,71 +145,79 @@ class UpdateService {
     }
   }
 
-  /// 下载更新文件
-  Future<File?> downloadUpdate(AppUpdate update, {Function(double)? onProgress}) async {
+  Future<File?> downloadUpdate(
+    AppUpdate update, {
+    void Function(double)? onProgress,
+    Future<void>? cancel,
+  }) async {
+    if (update.downloadUrl.isEmpty) return null;
+    final client = http.Client();
+    Directory? destination;
+    IOSink? sink;
+    var finished = false;
+
     try {
-      final downloadUrl = update.downloadUrl;
-      if (downloadUrl.isEmpty) {
-        ServiceLocator.log.d('UPDATE: 下载链接为空');
-        return null;
-      }
-
-      ServiceLocator.log.d('UPDATE: 开始下载: $downloadUrl');
-
-      // 获取临时目录
-      final tempDir = await getTemporaryDirectory();
-      
-      // 从 URL 中提取文件名
-      String fileName;
-      final uri = Uri.parse(downloadUrl);
-      final urlFileName = uri.pathSegments.isNotEmpty ? uri.pathSegments.last : '';
-      if (urlFileName.isNotEmpty) {
-        fileName = urlFileName;
-      } else if (Platform.isWindows) {
-        fileName = 'flutter_iptv_update.exe';
-      } else {
-        fileName = 'flutter_iptv_update.apk';
-      }
-      
-      final file = File('${tempDir.path}/$fileName');
-      ServiceLocator.log.d('UPDATE: 保存到: ${file.path}');
-
-      // 下载文件
-      final userAgent = ServiceLocator.settings?.userAgent ?? 'Wget/1.21.3';
-      ServiceLocator.log.d('UPDATE: 下载文件 User-Agent: $userAgent');
-      
-      final request = http.Request('GET', Uri.parse(downloadUrl));
-      request.headers['User-Agent'] = userAgent;
-      
-      final response = await http.Client().send(request);
-      
+      final uri = Uri.parse(update.downloadUrl);
+      final request = http.AbortableRequest('GET', uri, abortTrigger: cancel)
+        ..headers['User-Agent'] =
+            ServiceLocator.settings?.userAgent ?? 'Wget/1.21.3';
+      final response = await client.send(request).timeout(_downloadTimeout);
       if (response.statusCode != 200) {
-        ServiceLocator.log.d('UPDATE: 下载失败，状态码: ${response.statusCode}');
-        return null;
+        throw HttpException('HTTP ${response.statusCode}', uri: uri);
       }
 
-      final contentLength = response.contentLength ?? 0;
-      ServiceLocator.log.d('UPDATE: 文件大小: $contentLength bytes');
-      int receivedBytes = 0;
-      
-      final sink = file.openWrite();
-      
-      await for (final chunk in response.stream) {
-        sink.add(chunk);
+      destination =
+          await (await _temporaryDirectory()).createTemp('flutteriptv-update-');
+      final extension = Platform.isWindows ? 'exe' : 'apk';
+      final file = File('${destination.path}/flutteriptv-update.$extension');
+      final encoding = response.headers['content-encoding'];
+      final expectedBytes = encoding == null || encoding == 'identity'
+          ? response.contentLength
+          : null;
+      var receivedBytes = 0;
+      sink = file.openWrite();
+      await sink
+          .addStream(response.stream.timeout(_downloadTimeout).map((chunk) {
         receivedBytes += chunk.length;
-        if (contentLength > 0 && onProgress != null) {
-          onProgress(receivedBytes / contentLength);
+        if (expectedBytes != null && expectedBytes > 0) {
+          onProgress
+              ?.call((receivedBytes / expectedBytes).clamp(0, 1).toDouble());
+        }
+        return chunk;
+      }));
+      await sink.close();
+      sink = null;
+      if (receivedBytes == 0 ||
+          (expectedBytes != null && receivedBytes != expectedBytes)) {
+        throw const FormatException('Update download is incomplete');
+      }
+      finished = true;
+      return file;
+    } on http.RequestAbortedException {
+      return null;
+    } catch (error) {
+      ServiceLocator.log.w('UPDATE: 下载更新失败: $error');
+      return null;
+    } finally {
+      client.close();
+      if (sink != null) {
+        try {
+          await sink.close();
+        } catch (error) {
+          ServiceLocator.log.w('UPDATE: 关闭下载文件失败: $error');
         }
       }
-      
-      await sink.close();
-      
-      ServiceLocator.log.d('UPDATE: 下载完成: ${file.path}, 大小: $receivedBytes bytes');
-      return file;
-    } catch (e, stack) {
-      ServiceLocator.log.d('UPDATE: 下载更新时发生错误: $e');
-      ServiceLocator.log.d('UPDATE: Stack: $stack');
-      return null;
+      if (!finished && destination != null) {
+        try {
+          // The directory was created for this transfer and contains only its file.
+          for (final entity in await destination.list().toList()) {
+            if (entity is File) await entity.delete();
+          }
+          await destination.delete();
+        } catch (error) {
+          ServiceLocator.log.w('UPDATE: 清理未完成下载失败: $error');
+        }
+      }
     }
   }
 
@@ -216,7 +240,8 @@ class UpdateService {
   Future<void> _saveLastUpdateCheckTime() async {
     try {
       final prefs = ServiceLocator.prefs;
-      await prefs.setInt(_lastUpdateCheckKey, DateTime.now().millisecondsSinceEpoch);
+      await prefs.setInt(
+          _lastUpdateCheckKey, DateTime.now().millisecondsSinceEpoch);
       ServiceLocator.log.d('UPDATE: 保存检查时间: ${DateTime.now()}');
     } catch (e) {
       ServiceLocator.log.d('UPDATE: 保存检查时间失败: $e');

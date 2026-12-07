@@ -13,7 +13,6 @@ import '../../../core/widgets/tv_focusable.dart';
 import '../../../core/platform/platform_detector.dart';
 import '../../../core/platform/native_player_channel.dart';
 import '../../../core/platform/windows_pip_channel.dart';
-import '../../../core/platform/windows_fullscreen_native.dart';
 import '../../../core/models/channel.dart';
 import '../providers/player_provider.dart';
 import '../../favorites/providers/favorites_provider.dart';
@@ -30,7 +29,7 @@ class PlayerScreen extends StatefulWidget {
   final int? channelId;
   final String channelName;
   final String? channelLogo;
-  final bool isMultiScreen; // 是否强制进入分屏模式
+  final bool? isMultiScreen;
 
   const PlayerScreen({
     super.key,
@@ -38,7 +37,7 @@ class PlayerScreen extends StatefulWidget {
     this.channelId,
     required this.channelName,
     this.channelLogo,
-    this.isMultiScreen = false,
+    this.isMultiScreen,
   });
 
   @override
@@ -69,8 +68,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   // 保存分屏模式状态，用于 dispose 时判断
   bool _wasMultiScreenMode = false;
 
-  // 标记是否已经保存了分屏状态（避免重复保存）
-  bool _multiScreenStateSaved = false;
+  bool _closingPlayback = false;
 
   // 手势控制相关变量
   double _gestureStartY = 0;
@@ -89,7 +87,6 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   // Windows 全屏状态
   bool _isFullScreen = false;
-  DateTime? _lastFullScreenToggle; // 记录上次切换时间
   bool _mouseOver = false;
 
   // 检查是否处于分屏模式（使用本地状态）
@@ -102,7 +99,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     if (PlatformDetector.isWindows) {
+      _isFullScreen = WindowsPipChannel.isFullscreen;
       WindowsPipChannel.pipModeNotifier.addListener(_onMiniModeChanged);
+      WindowsPipChannel.fullscreenNotifier.addListener(_onMiniModeChanged);
     }
     // 保持屏幕常亮
     _enableWakelock();
@@ -143,12 +142,14 @@ class _PlayerScreenState extends State<PlayerScreen>
     // 保存 provider 引用并添加监听
     if (_playerProvider == null) {
       _playerProvider = context.read<PlayerProvider>();
+      _playerProvider!.attachPlaybackPage(this);
       _playerProvider!.addListener(_onProviderUpdate);
       _isLoading = _playerProvider!.isLoading;
 
       // 保存 settings 和 multi-screen provider 引用（用于 dispose 时保存状态）
       _settingsProvider = context.read<SettingsProvider>();
       _multiScreenProvider = context.read<MultiScreenProvider>();
+      _multiScreenProvider!.addListener(_onSplitScreenUpdate);
 
       // 检查是否是 DLNA 投屏模式
       bool isDlnaMode = false;
@@ -161,7 +162,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       // 如果传入的 isMultiScreen=true，强制进入分屏模式
       // DLNA 投屏模式下不进入分屏
       _localMultiScreenMode = !isDlnaMode &&
-          (widget.isMultiScreen || _settingsProvider!.enableMultiScreen) &&
+          (widget.isMultiScreen ?? _settingsProvider!.enableMultiScreen) &&
           PlatformDetector.isDesktop;
 
       // 如果是分屏模式且分屏没有正在播放的频道，设置音量增强到分屏provider
@@ -173,6 +174,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
       // 现在可以安全地检查和启动播放器了
       _checkAndLaunchPlayer();
+      _onSplitScreenUpdate();
     }
     // 保存分屏模式状态
     _wasMultiScreenMode = _isMultiScreenMode();
@@ -181,7 +183,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   void _onProviderUpdate() {
     if (!mounted) return;
     final provider = _playerProvider;
-    if (provider == null) return;
+    if (provider == null || !provider.ownsPlaybackPage(this)) return;
 
     final newLoading = provider.isLoading;
     if (_isLoading != newLoading) {
@@ -498,7 +500,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             _errorHideTimer?.cancel();
             _errorShown = false;
             scaffoldMessenger.hideCurrentSnackBar();
-            _startPlayback();
+            unawaited(provider.retryCurrentPlayback());
           },
         ),
       );
@@ -529,7 +531,6 @@ class _PlayerScreenState extends State<PlayerScreen>
 
     final playerProvider = context.read<PlayerProvider>();
     final channelProvider = context.read<ChannelProvider>();
-    final settingsProvider = context.read<SettingsProvider>();
 
     final channel = channelProvider.getChannelForPlayback(
       id: widget.channelId,
@@ -539,9 +540,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       playerProvider.playUrl(widget.channelUrl, name: widget.channelName);
       return;
     }
-    if (settingsProvider.rememberLastChannel && channel.id != null) {
-      settingsProvider.setLastChannelId(channel.id);
-    }
+    _saveLastChannelId(channel);
     playerProvider.playChannel(channel);
   }
 
@@ -581,6 +580,8 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   @override
   void dispose() {
+    final ownsPlayback = _playerProvider?.detachPlaybackPage(this) ?? false;
+    _multiScreenProvider?.removeListener(_onSplitScreenUpdate);
     ServiceLocator.log.d(
         'PlayerScreen: dispose() called, _usingNativePlayer=$_usingNativePlayer, _wasMultiScreenMode=$_wasMultiScreenMode');
 
@@ -612,21 +613,22 @@ class _PlayerScreenState extends State<PlayerScreen>
 
     if (PlatformDetector.isWindows) {
       WindowsPipChannel.pipModeNotifier.removeListener(_onMiniModeChanged);
-      unawaited(_restoreWindowAfterPlayback());
+      WindowsPipChannel.fullscreenNotifier.removeListener(_onMiniModeChanged);
+      if (ownsPlayback) unawaited(WindowsPipChannel.restoreAfterPlayback());
     }
 
     // 保存分屏状态（Windows 平台）
-    if (_wasMultiScreenMode && PlatformDetector.isDesktop) {
-      _saveMultiScreenState();
+    if (ownsPlayback && _isMultiScreenMode() && !_closingPlayback) {
+      unawaited(_saveMultiScreenState());
     }
 
     // 离开播放页面时，单屏和多屏都必须停止并释放资源
-    if (!_usingNativePlayer && _playerProvider != null) {
+    if (ownsPlayback && !_usingNativePlayer && _playerProvider != null) {
       ServiceLocator.log
           .d('PlayerScreen: calling _playerProvider.stop() in silent mode');
       unawaited(_playerProvider!.stop(silent: true));
     }
-    if (PlatformDetector.isDesktop && _multiScreenProvider != null) {
+    if (ownsPlayback && PlatformDetector.isDesktop && _multiScreenProvider != null) {
       ServiceLocator.log
           .d('PlayerScreen: calling _multiScreenProvider.clearAllScreens() in dispose');
       unawaited(_multiScreenProvider!.clearAllScreens());
@@ -688,78 +690,52 @@ class _PlayerScreenState extends State<PlayerScreen>
     super.dispose();
   }
 
-  Future<void> _restoreWindowAfterPlayback() async {
-    await WindowsPipChannel.exitPipMode(restoreFullscreen: false);
-    if (WindowsFullscreenNative.hasNativeFullscreen) {
-      WindowsFullscreenNative.exitFullScreen();
-    } else if (await windowManager.isFullScreen()) {
-      await windowManager.setFullScreen(false);
+  void _onMiniModeChanged() {
+    if (!mounted) return;
+    setState(() => _isFullScreen = WindowsPipChannel.isFullscreen);
+    if (!WindowsPipChannel.isInPipMode) _playerFocusNode.requestFocus();
+  }
+  void _onSplitScreenUpdate() {
+    if (_isMultiScreenMode() &&
+        !_closingPlayback &&
+        (_playerProvider?.ownsPlaybackPage(this) ?? false)) {
+      unawaited(_saveMultiScreenState());
     }
   }
 
-  Future<void> _onMiniModeChanged() async {
-    final isMini = WindowsPipChannel.isInPipMode;
-    final isFullscreen = !isMini &&
-        (WindowsFullscreenNative.hasNativeFullscreen ||
-            await windowManager.isFullScreen());
-    if (!mounted || isMini != WindowsPipChannel.isInPipMode) return;
-    setState(() => _isFullScreen = isFullscreen);
-    if (!isMini) _playerFocusNode.requestFocus();
-  }
-
-  /// 保存分屏状态（Windows 平台）
-  void _saveMultiScreenState() {
-    // 避免重复保存
-    if (_multiScreenStateSaved) {
-      ServiceLocator.log
-          .d('PlayerScreen: Multi-screen state already saved, skipping');
-      return;
-    }
+  Future<void> _saveMultiScreenState() async {
+    final multi = _multiScreenProvider;
+    final settings = _settingsProvider;
+    if (multi == null || settings == null || !settings.rememberLastChannel) return;
+    if (!multi.hasAnyChannel && settings.lastPlayMode != 'multi') return;
 
     try {
-      if (_multiScreenProvider == null || _settingsProvider == null) {
-        ServiceLocator.log.d(
-            'PlayerScreen: Cannot save multi-screen state - providers not available');
-        return;
-      }
-
-      // 获取每个屏幕的频道ID
-      final List<int?> channelIds = [];
-      final List<int> sourceIndexes = [];
-      for (int i = 0; i < 4; i++) {
-        final screen = _multiScreenProvider!.getScreen(i);
-        channelIds.add(screen.channel?.id);
-        sourceIndexes.add(screen.channel?.currentSourceIndex ?? 0);
-      }
-
-      final activeIndex = _multiScreenProvider!.activeScreenIndex;
-
-      ServiceLocator.log.d(
-          'PlayerScreen: Saving multi-screen state - channelIds: $channelIds, sourceIndexes: $sourceIndexes, activeIndex: $activeIndex');
-
-      // 保存分屏状态
-      _settingsProvider!.saveLastMultiScreen(
-        channelIds,
-        activeIndex,
-        sourceIndexes: sourceIndexes,
+      await settings.saveLastMultiScreen(
+        [for (final screen in multi.screens) screen.channel?.id],
+        multi.activeScreenIndex,
+        sourceIndexes: [
+          for (final screen in multi.screens) screen.channel?.currentSourceIndex ?? 0,
+        ],
       );
-      _multiScreenStateSaved = true;
-    } catch (e) {
-      ServiceLocator.log.d('PlayerScreen: Error saving multi-screen state: $e');
+    } catch (error) {
+      ServiceLocator.log.w('Could not save split-screen state: $error');
     }
   }
-
   /// 显示源切换指示器 (已移除，因为顶部已有显示)
   void _showSourceSwitchIndicator(PlayerProvider provider) {
     // 不再显示 SnackBar，顶部已有源指示器
   }
 
   void _saveLastChannelId(Channel? channel) {
-    if (channel == null || channel.id == null) return;
-    if (_settingsProvider != null && _settingsProvider!.rememberLastChannel) {
-      // 保存单频道播放状态
-      _settingsProvider!.saveLastSingleChannel(channel.id);
-    }
+    final id = channel?.id;
+    final settings = _settingsProvider;
+    if (id == null || settings == null || !settings.rememberLastChannel) return;
+    final write = PlatformDetector.isTV
+        ? settings.setLastChannelId(id)
+        : settings.saveLastSingleChannel(id);
+    unawaited(write.catchError((Object error) {
+      ServiceLocator.log.w('Could not save last channel: $error');
+    }));
   }
 
   /// 切换屏幕方向 (横屏 <-> 竖屏) - 仅手机端
@@ -1680,7 +1656,8 @@ class _PlayerScreenState extends State<PlayerScreen>
     return Consumer<PlayerProvider>(
       builder: (context, provider, _) {
         // 已熶竴使用敤 media_kit
-        if (provider.videoController == null) {
+        final controller = provider.videoController;
+        if (controller == null) {
           return const SizedBox.expand(
             child: Center(
               child: CircularProgressIndicator(),
@@ -1689,7 +1666,8 @@ class _PlayerScreenState extends State<PlayerScreen>
         }
 
         return Video(
-          controller: provider.videoController!,
+          key: ObjectKey(controller),
+          controller: controller,
           controls: NoVideoControls,
         );
       },
@@ -1704,13 +1682,11 @@ class _PlayerScreenState extends State<PlayerScreen>
         final multiScreenProvider = context.read<MultiScreenProvider>();
         final activeChannel = multiScreenProvider.activeChannel;
 
-        // 切回单屏前：释放多屏播放器，但保留每屏频道状态，方便再次进入
-        multiScreenProvider.pauseAllScreens();
-
         // 切换到常规模式
         setState(() {
           _localMultiScreenMode = false;
         });
+        multiScreenProvider.pauseAllScreens();
 
         if (activeChannel != null) {
           // 使用主播放器播放活动频道
@@ -1718,10 +1694,11 @@ class _PlayerScreenState extends State<PlayerScreen>
         }
       },
       onBack: () async {
-        // 先保存分屏状态，再清空
-        _saveMultiScreenState();
-        // 返回时清空所有分屏（等待完成）
+        if (_closingPlayback) return;
+        _closingPlayback = true;
         final multiScreenProvider = context.read<MultiScreenProvider>();
+        await _saveMultiScreenState();
+        if (!mounted || !(_playerProvider?.ownsPlaybackPage(this) ?? false)) return;
         await multiScreenProvider.clearAllScreens();
         if (mounted) {
           Navigator.of(context).pop();
@@ -1737,18 +1714,15 @@ class _PlayerScreenState extends State<PlayerScreen>
     final channelProvider = context.read<ChannelProvider>();
 
     // Prefer channel object from ChannelProvider to keep original source list/count.
-    final matchedChannel = channelProvider.allChannels.cast<Channel?>().firstWhere(
-          (c) =>
-              c != null &&
-              ((activeChannel.id != null && c.id == activeChannel.id) ||
-                  c.name == activeChannel.name),
-          orElse: () => null,
-        );
+    final matchedChannel = channelProvider.getChannelForPlayback(
+      id: activeChannel.id,
+      url: activeChannel.url,
+    );
 
     final baseChannel = matchedChannel ?? activeChannel;
     final targetSourceIndex = activeChannel.currentSourceIndex.clamp(
       0,
-      baseChannel.sourceCount - 1,
+      baseChannel.sourceCount > 0 ? baseChannel.sourceCount - 1 : 0,
     );
 
     if (matchedChannel != null) {
@@ -1758,6 +1732,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     final resumeChannel = baseChannel.copyWith(
       currentSourceIndex: targetSourceIndex,
     );
+    _saveLastChannelId(resumeChannel);
     await playerProvider.playChannel(
       resumeChannel,
       preserveCurrentSource: true,
@@ -1985,18 +1960,9 @@ class _PlayerScreenState extends State<PlayerScreen>
               _errorShown = false;
               ScaffoldMessenger.of(context).clearSnackBars();
 
-              // 如果是全屏状态，先退出全屏 - 使用原生 API
-              if (_isFullScreen && PlatformDetector.isWindows) {
-                _isFullScreen = false;
-                final success = WindowsFullscreenNative.exitFullScreen();
-                if (!success) {
-                  // 如果原生 API 失败，回退到 window_manager
-                  unawaited(windowManager.setFullScreen(false));
-                }
+              if (PlatformDetector.isWindows) {
+                await WindowsPipChannel.restoreAfterPlayback();
               }
-
-              // 不需要手动调用 stop()，dispose 会自动处理
-
               // 最后导航返回
               if (mounted) {
                 Navigator.of(context).pop();
@@ -2885,52 +2851,8 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   // 切囨崲全ㄥ睆模式紡 (浠?Windows)
   void _toggleFullScreen() {
-    if (!PlatformDetector.isWindows) return;
-
-    // 绠€启曠殑闃叉姈
-    final now = DateTime.now();
-    if (_lastFullScreenToggle != null &&
-        now.difference(_lastFullScreenToggle!).inMilliseconds < 200) {
-      return;
-    }
-    _lastFullScreenToggle = now;
-
-    // 使用敤压熺敓 Windows API 切囨崲全ㄥ睆
-    final success = WindowsFullscreenNative.toggleFullScreen();
-
-    if (success) {
-      // 异步更新UI状态
-      Future.microtask(() {
-        if (mounted) {
-          setState(() {
-            _isFullScreen = WindowsFullscreenNative.isFullScreen();
-          });
-          _playerFocusNode.requestFocus();
-        }
-      });
-    } else {
-      // 如果原生 API 失败，回退到 window_manager
-      ServiceLocator.log
-          .d('Native fullscreen failed, falling back to window_manager');
-      windowManager
-          .isFullScreen()
-          .then((value) => windowManager.setFullScreen(!value));
-
-      Future.microtask(() {
-        if (mounted) {
-          windowManager.isFullScreen().then((isFullScreen) {
-            if (mounted) {
-              setState(() {
-                _isFullScreen = isFullScreen;
-              });
-              _playerFocusNode.requestFocus();
-            }
-          });
-        }
-      });
-    }
+    unawaited(WindowsPipChannel.toggleFullscreen());
   }
-
   void _showSettingsSheet(BuildContext context) {
     showModalBottomSheet(
       context: context,

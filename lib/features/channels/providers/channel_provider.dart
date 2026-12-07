@@ -15,6 +15,9 @@ class ChannelProvider extends ChangeNotifier {
   // ✅ 全局缓存：一次性加载所有频道
   List<Channel> _allChannels = [];
   List<ChannelGroup> _allGroups = [];
+  final _channelsById = <int, Channel>{};
+  final _channelsByGroup = <String, List<Channel>>{};
+  final _searchIndex = <({Channel channel, String name, String group})>[];
   
   // ✅ UI分页显示：避免一次性渲染太多台标
   List<Channel> _displayedChannels = []; // UI显示的频道（分页累积）
@@ -84,20 +87,16 @@ class ChannelProvider extends ChangeNotifier {
     super.dispose();
   }
   List<Channel> get filteredChannels {
-    if (_selectedGroup == null) return _allChannels;
-    if (_selectedGroup == unavailableGroupName) {
-      return _allChannels.where((c) => isUnavailableChannel(c.groupName)).toList();
-    }
-    return _allChannels.where((c) => c.groupName == _selectedGroup).toList();
+    final group = _selectedGroup;
+    return group == null ? _allChannels : getChannelsByGroup(group);
   }
 
   // ✅ UI显示的筛选频道（分页显示）
   List<Channel> get displayedFilteredChannels {
     if (_selectedGroup == null) return _displayedChannels;
-    if (_selectedGroup == unavailableGroupName) {
-      return _displayedChannels.where((c) => isUnavailableChannel(c.groupName)).toList();
-    }
-    return _displayedChannels.where((c) => c.groupName == _selectedGroup).toList();
+    return _displayedChannels
+        .where((channel) => _groupFor(channel) == _selectedGroup)
+        .toList();
   }
 
   // ✅ 首页数据：获取指定数量的分类
@@ -107,32 +106,12 @@ class ChannelProvider extends ChangeNotifier {
 
   // ✅ 首页数据：每个分类指定数量的频道
   Map<String, List<Channel>> getHomeChannelsByGroup({int maxGroups = 8, int channelsPerGroup = 12}) {
-    final result = <String, List<Channel>>{};
-    final groups = _allGroups.take(maxGroups);
-    
-    ServiceLocator.log.d(
-        'getHomeChannelsByGroup: _allGroups.length=${_allGroups.length}, _allChannels.length=${_allChannels.length}',
-        tag: 'ChannelProvider');
-    
-    for (final group in groups) {
-      final channels = _allChannels
-          .where((c) => c.groupName == group.name)
-          .take(channelsPerGroup)
-          .toList();
-      
-      // ServiceLocator.log.d(
-      //     'getHomeChannelsByGroup: group=${group.name}, channels.length=${channels.length}',
-      //     tag: 'ChannelProvider');
-      
-      // ✅ 即使没有频道也要包含分类（确保首页显示完整）
-      result[group.name] = channels;
-    }
-    
-    // ServiceLocator.log.d(
-    //     'getHomeChannelsByGroup: result.length=${result.length}',
-    //     tag: 'ChannelProvider');
-    
-    return result;
+    return {
+      for (final group in _allGroups.take(maxGroups))
+        group.name: _channelsByGroup[group.name]!
+            .take(channelsPerGroup)
+            .toList(),
+    };
   }
 
   // ✅ 重置UI显示状态
@@ -156,6 +135,7 @@ class ChannelProvider extends ChangeNotifier {
     // 3. 清空所有缓存数据
     _allChannels = [];
     _allGroups = [];
+    _clearIndexes();
     _resetDisplay();
     _currentPlaylistId = null;
     
@@ -202,6 +182,7 @@ class ChannelProvider extends ChangeNotifier {
       _error = 'Failed to load channels: $error';
       _allChannels = [];
       _allGroups = [];
+      _clearIndexes();
       _displayedChannels.clear();
     } finally {
       if (_catalogLoad == load) {
@@ -283,37 +264,41 @@ class ChannelProvider extends ChangeNotifier {
     return _loadCatalog(null, forceRefresh: false);
   }
 
+  static String _groupFor(Channel channel) {
+    final group = channel.groupName?.trim();
+    if (group == null || group.isEmpty) return 'Uncategorized';
+    return isUnavailableChannel(group) ? unavailableGroupName : group;
+  }
+
+  void _clearIndexes() {
+    _channelsById.clear();
+    _channelsByGroup.clear();
+    _searchIndex.clear();
+  }
+
   void _updateGroups() {
-    final Map<String, int> groupCounts = {};
-    final List<String> groupOrder = []; // 保持原始顺序
-    int unavailableCount = 0;
-
+    _clearIndexes();
     for (final channel in _allChannels) {
-      final group = channel.groupName ?? 'Uncategorized';
-      // 将所有失效频道合并到一个分组
-      if (isUnavailableChannel(group)) {
-        unavailableCount++;
-      } else {
-        if (!groupCounts.containsKey(group)) {
-          groupOrder.add(group); // 记录首次出现的顺序
-        }
-        groupCounts[group] = (groupCounts[group] ?? 0) + 1;
-      }
+      final id = channel.id;
+      final group = _groupFor(channel);
+      if (id != null) _channelsById[id] = channel;
+      _channelsByGroup.putIfAbsent(group, () => []).add(channel);
+      _searchIndex.add((
+        channel: channel,
+        name: channel.name.toLowerCase(),
+        group: (isUnavailableChannel(channel.groupName) ? channel.groupName! : group).toLowerCase(),
+      ));
     }
-
-    // 按原始顺序创建分组列表
-    _allGroups = groupOrder
-        .map((name) =>
-            ChannelGroup(name: name, channelCount: groupCounts[name] ?? 0))
-        .toList();
-
-    // 如果有失效频道，添加到列表末尾
-    if (unavailableCount > 0) {
-      _allGroups.add(ChannelGroup(
-          name: unavailableGroupName, channelCount: unavailableCount));
-    }
-    
-    ServiceLocator.log.d('分类统计完成: ${_allGroups.length} 个分类', tag: 'ChannelProvider');
+    final unavailable = _channelsByGroup.remove(unavailableGroupName);
+    if (unavailable != null) _channelsByGroup[unavailableGroupName] = unavailable;
+    _allGroups = [
+      for (final entry in _channelsByGroup.entries)
+        ChannelGroup(name: entry.key, channelCount: entry.value.length),
+    ];
+    // Keep the displayed prefix aligned after rows are removed or replaced.
+    _displayedCount = _displayedCount.clamp(0, _allChannels.length);
+    _displayedChannels = _allChannels.take(_displayedCount).toList();
+    _hasMoreToDisplay = _displayedCount < _allChannels.length;
   }
 
   // ✅ 统一的缓存加载完成处理（确保数据完整性）
@@ -353,7 +338,7 @@ class ChannelProvider extends ChangeNotifier {
 
   // Select a group filter
   void selectGroup(String? groupName) {
-    _selectedGroup = groupName;
+    _selectedGroup = groupName?.trim();
 
     // 切换分类时，清理台标加载队列，避免堆积
     try {
@@ -374,28 +359,22 @@ class ChannelProvider extends ChangeNotifier {
 
   // Search channels by name
   List<Channel> searchChannels(String query) {
-    if (query.isEmpty) return filteredChannels;
-
-    final lowerQuery = query.toLowerCase();
-    return _allChannels.where((c) {
-      return c.name.toLowerCase().contains(lowerQuery) ||
-          (c.groupName?.toLowerCase().contains(lowerQuery) ?? false);
-    }).toList();
+    final normalized = query.trim().toLowerCase();
+    if (normalized.isEmpty) return filteredChannels;
+    return [
+      for (final entry in _searchIndex)
+        if (entry.name.contains(normalized) || entry.group.contains(normalized))
+          entry.channel,
+    ];
   }
 
   // Get channels by group
   List<Channel> getChannelsByGroup(String groupName) {
-    return _allChannels.where((c) => c.groupName == groupName).toList();
+    return List.of(_channelsByGroup[groupName.trim()] ?? const <Channel>[]);
   }
 
   // Get a channel by ID
-  Channel? getChannelById(int id) {
-    try {
-      return _allChannels.firstWhere((c) => c.id == id);
-    } catch (_) {
-      return null;
-    }
-  }
+  Channel? getChannelById(int id) => _channelsById[id];
 
   Channel? getChannelForPlayback({int? id, required String url}) {
     if (id != null) return getChannelById(id);
@@ -407,20 +386,16 @@ class ChannelProvider extends ChangeNotifier {
 
   // Update favorite status for a channel
   void updateFavoriteStatus(int channelId, bool isFavorite) {
-    final index = _allChannels.indexWhere((c) => c.id == channelId);
-    if (index != -1) {
-      _allChannels[index] = _allChannels[index].copyWith(isFavorite: isFavorite);
-      _throttledNotify(); // 使用节流通知（非关键更新）
-    }
+    final channel = _channelsById[channelId];
+    if (channel == null || channel.isFavorite == isFavorite) return;
+    channel.isFavorite = isFavorite;
+    _throttledNotify();
   }
 
   // Set currently playing channel
   void setCurrentlyPlaying(int? channelId) {
-    for (int i = 0; i < _allChannels.length; i++) {
-      final isPlaying = _allChannels[i].id == channelId;
-      if (_allChannels[i].isCurrentlyPlaying != isPlaying) {
-        _allChannels[i] = _allChannels[i].copyWith(isCurrentlyPlaying: isPlaying);
-      }
+    for (final channel in _allChannels) {
+      channel.isCurrentlyPlaying = channelId != null && channel.id == channelId;
     }
     _throttledNotify(); // 使用节流通知（非关键更新）
   }

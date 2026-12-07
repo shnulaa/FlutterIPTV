@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -12,20 +13,22 @@ class UpdateManager {
   UpdateManager._internal();
 
   final UpdateService _updateService = UpdateService();
-  
+
   // Android 安装 APK 的 MethodChannel
   static const _installChannel = MethodChannel('com.flutteriptv/install');
 
   /// 检查更新并显示更新对话框
-  Future<void> checkAndShowUpdateDialog(BuildContext context, {bool forceCheck = false}) async {
+  Future<void> checkAndShowUpdateDialog(BuildContext context,
+      {bool forceCheck = false}) async {
     try {
       ServiceLocator.log.d('UPDATE_MANAGER: 开始检查更新...');
 
-      final update = await _updateService.checkForUpdates(forceCheck: forceCheck);
+      final update =
+          await _updateService.checkForUpdates(forceCheck: forceCheck);
 
       if (update != null && context.mounted) {
         ServiceLocator.log.d('UPDATE_MANAGER: 发现新版本，显示更新对话框');
-        _showUpdateDialog(context, update);
+        await _showUpdateDialog(context, update);
       } else {
         ServiceLocator.log.d('UPDATE_MANAGER: 没有发现新版本');
       }
@@ -69,7 +72,7 @@ class UpdateManager {
 
       if (update != null && context.mounted) {
         ServiceLocator.log.d('UPDATE_MANAGER: 发现新版本，显示更新对话框');
-        _showUpdateDialog(context, update);
+        await _showUpdateDialog(context, update);
       } else if (context.mounted) {
         ServiceLocator.log.d('UPDATE_MANAGER: 已是最新版本');
         ScaffoldMessenger.of(context).showSnackBar(
@@ -94,30 +97,28 @@ class UpdateManager {
   }
 
   /// 显示更新对话框
-  void _showUpdateDialog(BuildContext context, AppUpdate update) {
-    showDialog(
+  Future<void> _showUpdateDialog(BuildContext context, AppUpdate update) async {
+    final confirmed = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (context) => UpdateDialog(
         update: update,
-        onUpdate: () => _handleUpdate(context, update),
+        onUpdate: () => Navigator.of(context).pop(true),
         onCancel: () {
           Navigator.of(context).pop();
           ServiceLocator.log.d('UPDATE_MANAGER: 用户选择稍后更新');
         },
       ),
     );
+    if (confirmed == true && context.mounted) {
+      await _handleUpdate(context, update);
+    }
   }
 
   /// 处理更新操作
   Future<void> _handleUpdate(BuildContext context, AppUpdate update) async {
     try {
       ServiceLocator.log.d('UPDATE_MANAGER: 用户选择立即更新');
-
-      // 关闭对话框
-      if (context.mounted) {
-        Navigator.of(context).pop();
-      }
 
       if (Platform.isAndroid) {
         await _downloadAndInstallAndroid(context, update);
@@ -141,12 +142,13 @@ class UpdateManager {
   }
 
   /// Android 下载并安装 APK
-  Future<void> _downloadAndInstallAndroid(BuildContext context, AppUpdate update) async {
+  Future<void> _downloadAndInstallAndroid(
+      BuildContext context, AppUpdate update) async {
     double progress = 0;
     bool cancelled = false;
     void Function(void Function())? dialogSetState;
     BuildContext? dialogContext;
-    
+
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -195,7 +197,7 @@ class UpdateManager {
         ServiceLocator.log.d('UPDATE_MANAGER: 用户取消下载');
         // 删除未完成的下载文件
         if (file != null && await file.exists()) {
-          await file.delete();
+          await _discardDownload(file);
         }
         return;
       }
@@ -208,12 +210,12 @@ class UpdateManager {
       if (file != null) {
         ServiceLocator.log.d('UPDATE_MANAGER: 下载完成，开始安装: ${file.path}');
         await _installApk(file.path);
-        
+
         // 安装启动后删除缓存文件（延迟删除，确保安装程序已读取文件）
         Future.delayed(const Duration(seconds: 5), () async {
           try {
             if (await file.exists()) {
-              await file.delete();
+              await _discardDownload(file);
               ServiceLocator.log.d('UPDATE_MANAGER: 已删除安装缓存文件');
             }
           } catch (e) {
@@ -249,138 +251,98 @@ class UpdateManager {
     }
   }
 
-  /// Windows 下载并安装
-  Future<void> _downloadAndInstallWindows(BuildContext context, AppUpdate update) async {
-    double progress = 0;
-    bool cancelled = false;
-    bool dialogOpen = true;
-    void Function(void Function())? dialogSetState;
-    final navigatorState = Navigator.of(context);
-    
-    showDialog(
+  Future<void> _downloadAndInstallWindows(
+      BuildContext context, AppUpdate update) async {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final cancel = Completer<void>();
+    final progress = ValueNotifier<double?>(null);
+    var transferFinished = false;
+    final route = DialogRoute<void>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (_, setState) {
-            dialogSetState = setState;
-            return AlertDialog(
-              title: const Text('下载更新'),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  LinearProgressIndicator(value: progress),
-                  const SizedBox(height: 16),
-                  Text('${(progress * 100).toStringAsFixed(1)}%'),
-                ],
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () {
-                    cancelled = true;
-                    dialogOpen = false;
-                    Navigator.of(ctx).pop();
-                  },
-                  child: const Text('取消'),
-                ),
+      builder: (context) => AlertDialog(
+        title: const Text('下载更新'),
+        content: ValueListenableBuilder<double?>(
+          valueListenable: progress,
+          builder: (context, value, _) => Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              LinearProgressIndicator(value: value),
+              if (value != null) ...[
+                const SizedBox(height: 16),
+                Text('${(value * 100).toStringAsFixed(1)}%'),
               ],
-            );
-          },
-        );
-      },
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('取消'),
+          ),
+        ],
+      ),
     );
+    final dismissed = navigator.push(route).whenComplete(() {
+      if (!transferFinished && !cancel.isCompleted) cancel.complete();
+    });
+
+    File? file;
+    try {
+      file = await _updateService.downloadUpdate(
+        update,
+        cancel: cancel.future,
+        onProgress: (value) => progress.value = value,
+      );
+    } finally {
+      transferFinished = true;
+      if (navigator.mounted && route.isActive) navigator.removeRoute(route);
+      await dismissed;
+      progress.dispose();
+    }
+    if (cancel.isCompleted || !context.mounted) {
+      if (file != null) await _discardDownload(file);
+      return;
+    }
+    if (file == null) throw StateError('下载失败');
+
+    final install = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('下载完成'),
+        content: const Text('是否立即运行安装程序？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('稍后'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('立即安装'),
+          ),
+        ],
+      ),
+    );
+    if (install != true) {
+      await _discardDownload(file);
+      return;
+    }
 
     try {
-      final file = await _updateService.downloadUpdate(
-        update,
-        onProgress: (p) {
-          if (!cancelled && dialogSetState != null) {
-            progress = p;
-            dialogSetState!(() {});
-          }
-        },
-      );
+      await Process.start(file.path, [], mode: ProcessStartMode.detached);
+    } catch (_) {
+      await _discardDownload(file);
+      rethrow;
+    }
+    exit(0);
+  }
 
-      if (cancelled) {
-        ServiceLocator.log.d('UPDATE_MANAGER: 用户取消下载');
-        // 删除未完成的下载文件
-        if (file != null && await file.exists()) {
-          await file.delete();
-          ServiceLocator.log.d('UPDATE_MANAGER: 已删除未完成的下载文件');
-        }
-        return;
-      }
-
-      // 关闭下载对话框
-      if (dialogOpen) {
-        dialogOpen = false;
-        navigatorState.pop();
-      }
-
-      ServiceLocator.log.d('UPDATE_MANAGER: 对话框已关闭，file=${file?.path}');
-
-      if (file != null) {
-        ServiceLocator.log.d('UPDATE_MANAGER: 下载完成: ${file.path}');
-        
-        // Windows: 启动安装程序
-        if (context.mounted) {
-          await showDialog(
-            context: context,
-            builder: (ctx) => AlertDialog(
-              title: const Text('下载完成'),
-              content: const Text('是否立即运行安装程序？'),
-              actions: [
-                TextButton(
-                  onPressed: () async {
-                    Navigator.of(ctx).pop();
-                    // 用户选择稍后，删除下载文件
-                    try {
-                      if (await file.exists()) {
-                        await file.delete();
-                        ServiceLocator.log.d('UPDATE_MANAGER: 已删除下载文件');
-                      }
-                    } catch (e) {
-                      ServiceLocator.log.d('UPDATE_MANAGER: 删除文件失败: $e');
-                    }
-                  },
-                  child: const Text('稍后'),
-                ),
-                TextButton(
-                  onPressed: () async {
-                    Navigator.of(ctx).pop();
-                    ServiceLocator.log.d('UPDATE_MANAGER: 启动安装程序: ${file.path}');
-                    // 启动安装程序
-                    await Process.start(file.path, [], mode: ProcessStartMode.detached);
-                    // 退出当前应用
-                    exit(0);
-                  },
-                  child: const Text('立即安装'),
-                ),
-              ],
-            ),
-          );
-        } else {
-          ServiceLocator.log.d('UPDATE_MANAGER: context not mounted, 直接启动安装');
-          await Process.start(file.path, [], mode: ProcessStartMode.detached);
-          exit(0);
-        }
-      } else {
-        throw Exception('下载失败');
-      }
-    } catch (e) {
-      ServiceLocator.log.d('UPDATE_MANAGER: 下载失败: $e');
-      if (dialogOpen) {
-        dialogOpen = false;
-        navigatorState.pop();
-      }
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('下载失败: $e'),
-            backgroundColor: Colors.red,
-          ),
-        );
-      }
+  Future<void> _discardDownload(File file) async {
+    try {
+      if (await file.exists()) await file.delete();
+      await file.parent.delete();
+    } catch (error) {
+      ServiceLocator.log.w('UPDATE: 清理下载文件失败: $error');
     }
   }
 

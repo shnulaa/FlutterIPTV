@@ -409,11 +409,10 @@ class _PlaylistListScreenState extends State<PlaylistListScreen> {
       focusNode: cardFocusNode,
       autofocus: index == 0,
       onSelect: () {
+        final channels = context.read<ChannelProvider>();
         provider.setActivePlaylist(
           playlist,
-          onPlaylistChanged: (playlistId) {
-            context.read<ChannelProvider>().loadChannels(playlistId);
-          },
+          onPlaylistChanged: channels.loadChannels,
           favoritesProvider: context.read<FavoritesProvider>(),
         );
       },
@@ -660,15 +659,16 @@ class _PlaylistListScreenState extends State<PlaylistListScreen> {
           // Reload channels if this is the active playlist
           final channelProvider = context.read<ChannelProvider>();
           if (provider.activePlaylist?.id == playlist.id) {
-            await channelProvider.loadChannels(playlist.id);
+            await channelProvider.loadChannels(playlist.id, forceRefresh: true);
           }
 
           // Reload EPG if enabled
+          if (!mounted || provider.activePlaylist?.id != playlist.id) return;
           final settingsProvider = context.read<SettingsProvider>();
           final epgProvider = context.read<EpgProvider>();
 
           if (settingsProvider.enableEpg) {
-            final playlistEpgUrl = provider.lastExtractedEpgUrl;
+            final playlistEpgUrl = provider.activePlaylist?.epgUrl;
             final fallbackEpgUrl = settingsProvider.epgUrl;
 
             // Background loading - don't block UI, don't await

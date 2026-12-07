@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import '../../../core/models/tv_playback_resume.dart';
@@ -676,31 +677,47 @@ class SettingsProvider extends ChangeNotifier {
   /// 保存单频道播放状态
   Future<void> saveLastSingleChannel(int? channelId) async {
     if (PlatformDetector.isTV) return;
+    if (_lastPlayMode == 'single' &&
+        (channelId == null || _lastChannelId == channelId)) return;
     _lastPlayMode = 'single';
     if (channelId != null) {
       _lastChannelId = channelId;
     }
-    await _saveSettings();
+    final prefs = ServiceLocator.prefs;
+    await Future.wait([
+      prefs.setString(_keyLastPlayMode, _lastPlayMode),
+      if (channelId != null) prefs.setInt(_keyLastChannelId, channelId),
+    ]);
     notifyListeners();
   }
 
   /// 保存分屏播放状态
   Future<void> saveLastMultiScreen(List<int?> channelIds, int activeIndex,
       {List<int>? sourceIndexes}) async {
+    final normalizedIds = List<int?>.generate(
+      4, (index) => index < channelIds.length ? channelIds[index] : null,
+    );
+    final source = sourceIndexes ?? _lastMultiScreenSourceIndexes;
+    final normalizedSources = List<int>.generate(
+      4, (index) => index < source.length && source[index] >= 0 ? source[index] : 0,
+    );
+    final normalizedActive = activeIndex.clamp(0, 3);
+    if (_lastPlayMode == 'multi' &&
+        _activeScreenIndex == normalizedActive &&
+        listEquals(_lastMultiScreenChannels, normalizedIds) &&
+        listEquals(_lastMultiScreenSourceIndexes, normalizedSources)) return;
+
     _lastPlayMode = 'multi';
-    _lastMultiScreenChannels = List<int?>.from(channelIds);
-    while (_lastMultiScreenChannels.length < 4) {
-      _lastMultiScreenChannels.add(null);
-    }
-    _lastMultiScreenSourceIndexes =
-        List<int>.from(sourceIndexes ?? _lastMultiScreenSourceIndexes);
-    while (_lastMultiScreenSourceIndexes.length < 4) {
-      _lastMultiScreenSourceIndexes.add(0);
-    }
-    _lastMultiScreenSourceIndexes =
-        _lastMultiScreenSourceIndexes.take(4).map((e) => e < 0 ? 0 : e).toList();
-    _activeScreenIndex = activeIndex.clamp(0, 3);
-    await _saveSettings();
+    _lastMultiScreenChannels = normalizedIds;
+    _lastMultiScreenSourceIndexes = normalizedSources;
+    _activeScreenIndex = normalizedActive;
+    final prefs = ServiceLocator.prefs;
+    await Future.wait([
+      prefs.setString(_keyLastMultiScreenChannels, normalizedIds.map((id) => id ?? '').join(',')),
+      prefs.setString(_keyLastMultiScreenSourceIndexes, normalizedSources.join(',')),
+      prefs.setInt(_keyActiveScreenIndex, normalizedActive),
+      prefs.setString(_keyLastPlayMode, 'multi'),
+    ]);
     notifyListeners();
   }
 

@@ -28,6 +28,17 @@ class PlayerProvider extends ChangeNotifier {
   // media_kit player (for all platforms except Android TV)
   Player? _mediaKitPlayer;
   VideoController? _videoController;
+  Object? _playbackPage;
+
+  void attachPlaybackPage(Object page) => _playbackPage = page;
+
+  bool ownsPlaybackPage(Object page) => identical(_playbackPage, page);
+
+  bool detachPlaybackPage(Object page) {
+    if (!ownsPlaybackPage(page)) return false;
+    _playbackPage = null;
+    return true;
+  }
 
   // Common state
   Channel? _currentChannel;
@@ -242,7 +253,8 @@ class PlayerProvider extends ChangeNotifier {
 
   PlayerProvider()
       : _resolveUrl =
-            ((url) => ServiceLocator.redirectCache.resolveRealPlayUrl(url)) {
+            ((url) => ServiceLocator.redirectCache.resolveRealPlayUrl(url)),
+        _createTestSoftwarePlayer = null {
     if (!_useNativePlayer) _initMediaKitPlayer();
   }
 
@@ -250,10 +262,14 @@ class PlayerProvider extends ChangeNotifier {
   PlayerProvider.withPlayer(
     Player player, {
     required Future<String> Function(String) resolveUrl,
-  }) : _resolveUrl = resolveUrl {
+    Player Function()? createSoftwarePlayer,
+  })  : _resolveUrl = resolveUrl,
+        _createTestSoftwarePlayer = createSoftwarePlayer {
     _mediaKitPlayer = player;
     _setupMediaKitListeners(player);
   }
+
+  final Player Function()? _createTestSoftwarePlayer;
 
   /// 预热播放器 - 在应用启动时调用,提前初始化播放器资源
   /// 这样首次进入播放页面时就不会卡顿
@@ -447,15 +463,26 @@ class PlayerProvider extends ChangeNotifier {
     }
 
     player.stream.playing.listen((_) {
-      if (acceptsEvents()) _syncPlayerState(player);
+      if (acceptsEvents() && _syncPlayerState(player)) notifyListeners();
     });
     player.stream.buffering.listen((_) {
-      if (acceptsEvents()) _syncPlayerState(player);
+      if (acceptsEvents() && _syncPlayerState(player)) notifyListeners();
     });
     player.stream.position.listen((position) {
       if (!acceptsEvents() || position == _position) return;
+      final advancing = position > _position;
       _position = position;
+      _syncPlayerState(player);
+      if (advancing && isPlaying) {
+        _scheduleStablePlayback();
+        _scheduleNoVideoFallback(player);
+      }
       notifyListeners();
+    });
+    player.stream.completed.listen((completed) {
+      if (completed && acceptsEvents() && _currentChannel?.isLive == true) {
+        _setError('Live stream ended');
+      }
     });
     player.stream.duration.listen((duration) {
       if (!acceptsEvents() || duration == _duration) return;
@@ -486,34 +513,51 @@ class PlayerProvider extends ChangeNotifier {
       }
     });
     player.stream.width.listen((_) {
-      if (acceptsEvents() && _refreshDebugInfo(player)) notifyListeners();
+      if (acceptsEvents() &&
+          (_syncPlayerState(player) || _refreshDebugInfo(player))) {
+        notifyListeners();
+      }
     });
     player.stream.height.listen((_) {
-      if (acceptsEvents() && _refreshDebugInfo(player)) notifyListeners();
+      if (acceptsEvents() &&
+          (_syncPlayerState(player) || _refreshDebugInfo(player))) {
+        notifyListeners();
+      }
     });
   }
 
-  void _syncPlayerState(Player player) {
+  bool _syncPlayerState(Player player) {
     final state = player.state;
     final nextState = state.buffering
         ? PlayerState.buffering
         : state.playing
-            ? PlayerState.playing
+            ? (_hasVideoDimensions(player) || _position > Duration.zero
+                ? PlayerState.playing
+                : PlayerState.loading)
             : PlayerState.paused;
-    if (nextState == _state) return;
-    if (_state == PlayerState.loading && nextState == PlayerState.paused)
-      return;
+    if (nextState == _state ||
+        (_state == PlayerState.loading && nextState == PlayerState.paused)) {
+      return false;
+    }
 
     _state = nextState;
     _refreshDebugInfo(player);
-    _stablePlaybackTimer?.cancel();
-    if (nextState == PlayerState.playing) {
-      final request = _playbackRequest;
-      _stablePlaybackTimer = Timer(const Duration(seconds: 3), () {
-        if (_isCurrent(request) && _retryTimer == null) _retryCount = 0;
-      });
+    if (nextState != PlayerState.playing) {
+      _stablePlaybackTimer?.cancel();
+      _fallbackTimer?.cancel();
     }
-    notifyListeners();
+    return true;
+  }
+
+  void _scheduleStablePlayback() {
+    if (_retryCount == 0 || (_stablePlaybackTimer?.isActive ?? false)) return;
+    final request = _playbackRequest;
+    final start = _position;
+    _stablePlaybackTimer = Timer(const Duration(seconds: 3), () {
+      if (_isCurrent(request) && _retryTimer == null && _position > start) {
+        _retryCount = 0;
+      }
+    });
   }
 
   bool _refreshDebugInfo(Player player) {
@@ -629,8 +673,18 @@ class PlayerProvider extends ChangeNotifier {
     final url = _requestedUrl;
     if (!_allowSoftwareFallback || _isSoftwareDecoding || url == null) return;
     final request = _beginPlayback(stopPrevious: false);
-    _initMediaKitPlayer(
-        useSoftwareDecoding: true, bufferStrength: _bufferStrength);
+    final createSoftwarePlayer = _createTestSoftwarePlayer;
+    if (createSoftwarePlayer == null) {
+      _initMediaKitPlayer(
+          useSoftwareDecoding: true, bufferStrength: _bufferStrength);
+    } else {
+      final previous = _mediaKitPlayer!;
+      final player = createSoftwarePlayer();
+      _mediaKitPlayer = player;
+      _isSoftwareDecoding = true;
+      _setupMediaKitListeners(player);
+      unawaited(previous.dispose());
+    }
     loadVolumeSettings();
     notifyListeners();
     unawaited(_openForRequest(request, url));
@@ -697,8 +751,11 @@ class PlayerProvider extends ChangeNotifier {
         return false;
       }
 
-      _scheduleNoVideoFallback(request, player);
-      _syncPlayerState(player);
+      if (_playbackSpeed != player.state.rate) {
+        await player.setRate(_playbackSpeed);
+        if (!_isCurrent(request) || _retryTimer != null) return false;
+      }
+      if (_syncPlayerState(player)) notifyListeners();
       return _isCurrent(request);
     } catch (error) {
       if (_isCurrent(request)) _setError('Failed to play: $error');
@@ -797,6 +854,16 @@ class PlayerProvider extends ChangeNotifier {
     loadVolumeSettings();
     notifyListeners();
     await _openForRequest(request, url);
+  }
+
+  Future<void> retryCurrentPlayback() async {
+    final channel = _currentChannel;
+    final url = _requestedUrl;
+    if (channel != null) {
+      await playChannel(channel, preserveCurrentSource: true);
+    } else if (url != null) {
+      await playUrl(url);
+    }
   }
 
   void togglePlayPause() {
@@ -982,16 +1049,32 @@ class PlayerProvider extends ChangeNotifier {
     super.dispose();
   }
 
-  void _scheduleNoVideoFallback(int request, Player player) {
-    if (!Platform.isWindows || _isSoftwareDecoding || !_allowSoftwareFallback) {
+  bool _hasVideoDimensions(Player player) =>
+      (player.state.width ?? 0) > 0 && (player.state.height ?? 0) > 0;
+
+  bool _hasVideoTrack(Player player) => player.state.tracks.video.any(
+        (track) =>
+            track.id != 'auto' && track.id != 'no' && track.albumart != true,
+      );
+
+  void _scheduleNoVideoFallback(Player player) {
+    if (!Platform.isWindows ||
+        _isSoftwareDecoding ||
+        !_allowSoftwareFallback ||
+        (_fallbackTimer?.isActive ?? false) ||
+        _hasVideoDimensions(player) ||
+        !_hasVideoTrack(player)) {
       return;
     }
+    final request = _playbackRequest;
+    final start = _position;
     _fallbackTimer = Timer(const Duration(seconds: 3), () {
       if (_isCurrent(request) &&
           _retryTimer == null &&
-          _state == PlayerState.playing &&
-          (player.state.width ?? 0) == 0 &&
-          (player.state.height ?? 0) == 0) {
+          isPlaying &&
+          _position > start &&
+          _hasVideoTrack(player) &&
+          !_hasVideoDimensions(player)) {
         ServiceLocator.log.w(
             'Playback has audio but no video, trying software decoding',
             tag: 'PlayerProvider');

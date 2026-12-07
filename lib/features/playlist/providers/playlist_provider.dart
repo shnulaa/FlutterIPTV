@@ -18,11 +18,11 @@ class PlaylistProvider extends ChangeNotifier {
   bool _isLoading = false;
   String? _error;
   double _importProgress = 0.0;
+  int _playlistLoadRequest = 0;
+  Completer<void>? _playlistLoad;
+  int _playlistSelectionRequest = 0;
+  final _refreshes = <int, Future<bool>>{};
 
-  /// Last extracted EPG URL from M3U file (for UI display only)
-  String? _lastExtractedEpgUrl;
-  String? get lastExtractedEpgUrl => _lastExtractedEpgUrl;
-  
   /// Playlists that need backup creation (for lazy migration)
   final Set<int> _playlistsNeedingBackup = {};
 
@@ -49,115 +49,72 @@ class PlaylistProvider extends ChangeNotifier {
     loadPlaylists();
   }
 
-  // Load all playlists from database
   Future<void> loadPlaylists() async {
-    ServiceLocator.log.i('开始加载播放列表', tag: 'PlaylistProvider');
-    final startTime = DateTime.now();
-    
+    final request = ++_playlistLoadRequest;
+    final load = Completer<void>();
+    _playlistLoad = load;
     _isLoading = true;
     _error = null;
     notifyListeners();
 
     try {
-      final results = await ServiceLocator.database.query(
-        'playlists',
-        orderBy: _sortBy,
-      );
+      final rows = await ServiceLocator.database.rawQuery('''
+        SELECT p.*, COALESCE(c.channel_total, 0) AS channel_total,
+               COALESCE(c.group_total, 0) AS group_total
+        FROM playlists p
+        LEFT JOIN (
+          SELECT playlist_id, COUNT(*) AS channel_total,
+                 COUNT(DISTINCT group_name) AS group_total
+          FROM channels GROUP BY playlist_id
+        ) c ON p.id = c.playlist_id
+        ORDER BY p.$_sortBy
+      ''');
+      if (request != _playlistLoadRequest) return;
 
-      _playlists = results.map((r) => Playlist.fromMap(r)).toList();
-      ServiceLocator.log.d('从数据库加载了 ${_playlists.length} 个播放列表', tag: 'PlaylistProvider');
-      
-      // 调试：打印每个播放列表的 EPG URL
-      for (final playlist in _playlists) {
-        ServiceLocator.log.d('播放列表 "${playlist.name}" (ID: ${playlist.id}) - epgUrl: ${playlist.epgUrl ?? "(未配置)"}', tag: 'PlaylistProvider');
-      }
+      final playlists = [
+        for (final row in rows)
+          Playlist.fromMap(row).copyWith(
+            channelCount: row['channel_total'] as int,
+            groupCount: row['group_total'] as int,
+          ),
+      ];
+      final missingBackups = await Future.wait([
+        for (final playlist in playlists)
+          _needsBackup(playlist),
+      ]);
+      if (request != _playlistLoadRequest) return;
 
-      // Load channel counts for each playlist
-      for (int i = 0; i < _playlists.length; i++) {
-        final countResult = await ServiceLocator.database.rawQuery(
-          'SELECT COUNT(*) as count, COUNT(DISTINCT group_name) as groups FROM channels WHERE playlist_id = ?',
-          [_playlists[i].id],
-        );
-
-        if (countResult.isNotEmpty) {
-          _playlists[i] = _playlists[i].copyWith(
-            channelCount: countResult.first['count'] as int? ?? 0,
-            groupCount: countResult.first['groups'] as int? ?? 0,
-          );
-        }
-      }
-
-      // Set active playlist if none selected
-      if (_activePlaylist == null && _playlists.isNotEmpty) {
-        _activePlaylist = _playlists.firstWhere(
-          (p) => p.isActive,
-          orElse: () => _playlists.first,
-        );
-        ServiceLocator.log.d('设置活动播放列表: ${_activePlaylist?.name}', tag: 'PlaylistProvider');
-      }
-      
-      // 检查并标记需要创建备份的播放列表（向后兼容）
-      _playlistsNeedingBackup.clear();
-      for (final playlist in _playlists) {
-        if (playlist.id == null) continue;
-        
-        if (playlist.backupPath == null) {
-          // 旧版本数据，没有备份
-          _playlistsNeedingBackup.add(playlist.id!);
-          ServiceLocator.log.d('播放列表 "${playlist.name}" (ID: ${playlist.id}) 需要创建备份', tag: 'PlaylistProvider');
-        } else {
-          // 验证备份文件是否存在
-          final backupFile = File(playlist.backupPath!);
-          if (!await backupFile.exists()) {
-            _playlistsNeedingBackup.add(playlist.id!);
-            ServiceLocator.log.w('播放列表 "${playlist.name}" (ID: ${playlist.id}) 备份文件丢失，需要重新创建', tag: 'PlaylistProvider');
-          }
-        }
-      }
-      
-      // 🔍 列出备份目录中的所有文件（用于调试）
-      try {
-        final appDir = await getApplicationDocumentsDirectory();
-        final backupDir = Directory('${appDir.path}/playlists/backups');
-        if (await backupDir.exists()) {
-          final backupFiles = await backupDir.list().toList();
-          ServiceLocator.log.d('📁 备份目录文件列表 (共 ${backupFiles.length} 个):', tag: 'PlaylistProvider');
-          for (final file in backupFiles) {
-            if (file is File) {
-              try {
-                final stat = await file.stat();
-                ServiceLocator.log.d('  - ${file.path.split('/').last} (${stat.size} bytes)', tag: 'PlaylistProvider');
-              } catch (e) {
-                ServiceLocator.log.d('  - ${file.path.split('/').last} (无法读取大小)', tag: 'PlaylistProvider');
-              }
-            }
-          }
-        } else {
-          ServiceLocator.log.d('📁 备份目录不存在', tag: 'PlaylistProvider');
-        }
-      } catch (e) {
-        ServiceLocator.log.w('列出备份文件失败: $e', tag: 'PlaylistProvider');
-      }
-      
-      // 后台异步创建缺失的备份（不阻塞UI）
+      final activeId = _activePlaylist?.id;
+      _playlists = playlists;
+      _activePlaylist = playlists.where((item) => item.id == activeId).firstOrNull ??
+          playlists.where((item) => item.isActive).firstOrNull ??
+          playlists.firstOrNull;
+      _playlistsNeedingBackup
+        ..clear()
+        ..addAll(missingBackups.whereType<int>());
       if (_playlistsNeedingBackup.isNotEmpty) {
-        ServiceLocator.log.i('发现 ${_playlistsNeedingBackup.length} 个播放列表需要创建备份，开始后台处理', tag: 'PlaylistProvider');
         unawaited(_createMissingBackups());
       }
-
-      final loadTime = DateTime.now().difference(startTime).inMilliseconds;
-      ServiceLocator.log.i('播放列表加载完成，耗时: ${loadTime}ms', tag: 'PlaylistProvider');
-      _error = null;
-    } catch (e) {
-      ServiceLocator.log.e('加载播放列表失败', tag: 'PlaylistProvider', error: e);
-      _error = 'Failed to load playlists: $e';
-      _playlists = [];
+    } catch (error) {
+      if (request != _playlistLoadRequest) return;
+      _error = 'Failed to load playlists: $error';
+      ServiceLocator.log.e('加载播放列表失败', tag: 'PlaylistProvider', error: error);
+    } finally {
+      if (request == _playlistLoadRequest) {
+        _isLoading = false;
+        _playlistLoad = null;
+        notifyListeners();
+      } else {
+        await _playlistLoad?.future;
+      }
+      load.complete();
     }
-
-    _isLoading = false;
-    notifyListeners();
   }
 
+  Future<int?> _needsBackup(Playlist playlist) async {
+    final path = playlist.backupPath;
+    return path == null || !await File(path).exists() ? playlist.id : null;
+  }
   /// Detect playlist format from URL or content
   /// Returns 'txt' for TXT format, 'm3u' for M3U format
   String _detectPlaylistFormat(String source, {String? content}) {
@@ -288,8 +245,9 @@ class PlaylistProvider extends ChangeNotifier {
         if (format == 'txt') {
           channels = await TXTParser.parseFromUrl(url, playlistId!, mergeRule: effectiveMergeRule);
         } else {
-          channels = await M3UParser.parseFromUrl(url, playlistId!, mergeRule: effectiveMergeRule);
-          epgUrl = M3UParser.lastParseResult?.epgUrl;
+          final parsed = await M3UParser.parseFromUrl(url, playlistId!, mergeRule: effectiveMergeRule);
+          channels = parsed.channels;
+          epgUrl = parsed.epgUrl;
         }
       } else if (content != null) {
         // From content string
@@ -304,8 +262,9 @@ class PlaylistProvider extends ChangeNotifier {
         if (format == 'txt') {
           channels = TXTParser.parse(content, playlistId!, mergeRule: effectiveMergeRule);
         } else {
-          channels = M3UParser.parse(content, playlistId!, mergeRule: effectiveMergeRule);
-          epgUrl = M3UParser.lastParseResult?.epgUrl;
+          final parsed = M3UParser.parseWithMetadata(content, playlistId!, mergeRule: effectiveMergeRule);
+          channels = parsed.channels;
+          epgUrl = parsed.epgUrl;
         }
         
         // Save content to permanent storage for future refreshes
@@ -351,8 +310,9 @@ class PlaylistProvider extends ChangeNotifier {
         if (format == 'txt') {
           channels = await TXTParser.parseFromFile(filePath, playlistId!, mergeRule: effectiveMergeRule);
         } else {
-          channels = await M3UParser.parseFromFile(filePath, playlistId!, mergeRule: effectiveMergeRule);
-          epgUrl = M3UParser.lastParseResult?.epgUrl;
+          final parsed = await M3UParser.parseFromFile(filePath, playlistId!, mergeRule: effectiveMergeRule);
+          channels = parsed.channels;
+          epgUrl = parsed.epgUrl;
         }
       } else {
         throw Exception('No valid source provided (url, content, or filePath required)');
@@ -410,7 +370,6 @@ class PlaylistProvider extends ChangeNotifier {
         
         if (epgUrl != null) {
           updateData['epg_url'] = epgUrl;
-          _lastExtractedEpgUrl = epgUrl;
           ServiceLocator.log.d('保存EPG URL: $epgUrl', tag: 'PlaylistProvider');
         }
         
@@ -568,8 +527,27 @@ class PlaylistProvider extends ChangeNotifier {
 
   // Refresh a playlist from its source
   // If silent=true, runs in background without blocking UI
-  Future<bool> refreshPlaylist(Playlist playlist, {bool silent = false, String? mergeRule}) async {
-    if (playlist.id == null) return false;
+  Future<bool> refreshPlaylist(Playlist playlist, {bool silent = false, String? mergeRule}) {
+    final id = playlist.id;
+    if (id == null) return Future.value(false);
+    final pending = _refreshes[id];
+    if (pending != null) return pending;
+
+    final result = Completer<bool>();
+    _refreshes[id] = result.future;
+    unawaited(() async {
+      try {
+        result.complete(await _refreshPlaylist(playlist, silent: silent, mergeRule: mergeRule));
+      } catch (error, stack) {
+        result.completeError(error, stack);
+      } finally {
+        _refreshes.remove(id);
+      }
+    }());
+    return result.future;
+  }
+
+  Future<bool> _refreshPlaylist(Playlist playlist, {required bool silent, String? mergeRule}) async {
 
     ServiceLocator.log.d('开始刷新播放列表: ${playlist.name} (ID: ${playlist.id}), 静默模式: $silent', tag: 'PlaylistProvider');
     ServiceLocator.log.d('playlist.url = ${playlist.url}', tag: 'PlaylistProvider');
@@ -600,6 +578,7 @@ class PlaylistProvider extends ChangeNotifier {
       ServiceLocator.log.d('从数据库重新加载 - URL: ${freshPlaylist.url}, FilePath: ${freshPlaylist.filePath}', tag: 'PlaylistProvider');
 
       List<Channel> channels;
+      String? epgUrl;
 
       // Use provided merge rule or default to 'name_group'
       final effectiveMergeRule = mergeRule ?? 'name_group';
@@ -618,15 +597,9 @@ class PlaylistProvider extends ChangeNotifier {
         if (format == 'txt') {
           channels = await TXTParser.parseFromUrl(freshPlaylist.url!, playlist.id!, mergeRule: effectiveMergeRule);
         } else {
-          channels = await M3UParser.parseFromUrl(freshPlaylist.url!, playlist.id!, mergeRule: effectiveMergeRule);
-        }
-        
-        // Check for EPG URL in M3U header (only for M3U format)
-        if (format == 'm3u') {
-          _lastExtractedEpgUrl = M3UParser.lastParseResult?.epgUrl;
-          if (_lastExtractedEpgUrl != null) {
-            ServiceLocator.log.d('从M3U提取到EPG URL: $_lastExtractedEpgUrl', tag: 'PlaylistProvider');
-          }
+          final parsed = await M3UParser.parseFromUrl(freshPlaylist.url!, playlist.id!, mergeRule: effectiveMergeRule);
+          channels = parsed.channels;
+          epgUrl = parsed.epgUrl;
         }
       } else if (freshPlaylist.isLocal) {
         ServiceLocator.log.d('开始从本地文件解析播放列表: ${freshPlaylist.filePath}', tag: 'PlaylistProvider');
@@ -645,15 +618,9 @@ class PlaylistProvider extends ChangeNotifier {
         if (format == 'txt') {
           channels = await TXTParser.parseFromFile(freshPlaylist.filePath!, playlist.id!, mergeRule: effectiveMergeRule);
         } else {
-          channels = await M3UParser.parseFromFile(freshPlaylist.filePath!, playlist.id!, mergeRule: effectiveMergeRule);
-        }
-        
-        // Check for EPG URL in M3U header (only for M3U format)
-        if (format == 'm3u') {
-          _lastExtractedEpgUrl = M3UParser.lastParseResult?.epgUrl;
-          if (_lastExtractedEpgUrl != null) {
-            ServiceLocator.log.d('从M3U提取到EPG URL: $_lastExtractedEpgUrl', tag: 'PlaylistProvider');
-          }
+          final parsed = await M3UParser.parseFromFile(freshPlaylist.filePath!, playlist.id!, mergeRule: effectiveMergeRule);
+          channels = parsed.channels;
+          epgUrl = parsed.epgUrl;
         }
       } else {
         // Check if this is a content-imported playlist without a proper file path
@@ -740,9 +707,9 @@ class PlaylistProvider extends ChangeNotifier {
       };
       
       // 如果提取到了 EPG URL，也更新到数据库
-      if (_lastExtractedEpgUrl != null) {
-        updateData['epg_url'] = _lastExtractedEpgUrl;
-        ServiceLocator.log.d('保存EPG URL到数据库: $_lastExtractedEpgUrl', tag: 'PlaylistProvider');
+      if (epgUrl != null) {
+        updateData['epg_url'] = epgUrl;
+        ServiceLocator.log.d('保存EPG URL到数据库: $epgUrl', tag: 'PlaylistProvider');
       }
       
       await ServiceLocator.database.update(
@@ -906,57 +873,51 @@ class PlaylistProvider extends ChangeNotifier {
     }
   }
 
-  // Set active playlist
-  void setActivePlaylist(Playlist playlist, {Function(int)? onPlaylistChanged, FavoritesProvider? favoritesProvider}) async {
-    ServiceLocator.log.d('DEBUG: 设置激活播放列表: ${playlist.name} (ID: ${playlist.id})');
-    _activePlaylist = playlist;
-
-    // Update database to mark this playlist as active
-    if (playlist.id != null) {
-      try {
-        // Mark all playlists as inactive
-        await ServiceLocator.database.update(
-          'playlists',
-          {'is_active': 0},
+  Future<void> setActivePlaylist(
+    Playlist playlist, {
+    FutureOr<void> Function(int)? onPlaylistChanged,
+    FavoritesProvider? favoritesProvider,
+  }) async {
+    final id = playlist.id;
+    if (id == null) return;
+    final request = ++_playlistSelectionRequest;
+    try {
+      await ServiceLocator.database.db.transaction((transaction) async {
+        if (request != _playlistSelectionRequest) return;
+        final updated = await transaction.update(
+          'playlists', {'is_active': 1}, where: 'id = ?', whereArgs: [id],
         );
-
-        // Mark this playlist as active
-        await ServiceLocator.database.update(
-          'playlists',
-          {'is_active': 1},
-          where: 'id = ?',
-          whereArgs: [playlist.id],
+        if (updated != 1) throw StateError('The selected playlist was removed');
+        await transaction.update(
+          'playlists', {'is_active': 0}, where: 'id != ? AND is_active = 1', whereArgs: [id],
         );
-      } catch (e) {
-        ServiceLocator.log.d('DEBUG: 更新数据库激活状态时出错: $e');
-      }
+      });
+    } catch (error) {
+      if (request != _playlistSelectionRequest) return;
+      _error = 'Failed to select playlist: $error';
+      notifyListeners();
+      return;
     }
+    if (request != _playlistSelectionRequest) return;
 
-    // Notify listeners immediately for UI update
+    _playlists = [
+      for (final item in _playlists) item.copyWith(isActive: item.id == id),
+    ];
+    _activePlaylist = _playlists.where((item) => item.id == id).firstOrNull ??
+        playlist.copyWith(isActive: true);
+    _error = null;
+    favoritesProvider?.setActivePlaylistId(id);
     notifyListeners();
-
-    // Trigger channel loading via callback
-    if (playlist.id != null && onPlaylistChanged != null) {
-      try {
-        ServiceLocator.log.d('DEBUG: 触发播放列表频道加载回调...');
-        onPlaylistChanged(playlist.id!);
-      } catch (e) {
-        ServiceLocator.log.d('DEBUG: 执行播放列表频道加载回调时出错: $e');
+    if (request != _playlistSelectionRequest) return;
+    try {
+      await onPlaylistChanged?.call(id);
+      if (request == _playlistSelectionRequest) {
+        await favoritesProvider?.loadFavorites();
       }
-    }
-
-    // Update favorites provider with the new active playlist
-    if (playlist.id != null && favoritesProvider != null) {
-      try {
-        ServiceLocator.log.d('DEBUG: 更新收藏夹提供者的激活播放列表ID...');
-        favoritesProvider.setActivePlaylistId(playlist.id!);
-        await favoritesProvider.loadFavorites();
-      } catch (e) {
-        ServiceLocator.log.d('DEBUG: 更新收藏夹时出错: $e');
-      }
+    } catch (error) {
+      ServiceLocator.log.w('Could not reload selected playlist: $error');
     }
   }
-
   // Update playlist
   Future<bool> updatePlaylist(Playlist playlist) async {
     if (playlist.id == null) return false;

@@ -37,10 +37,9 @@ class _SearchScreenState extends State<SearchScreen> {
   @override
   void initState() {
     super.initState();
-    // Auto-focus search field on mobile
-    if (!PlatformDetector.useDPadNavigation) {
+    if (!PlatformDetector.isTV) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        _searchFocusNode.requestFocus();
+        if (mounted) _searchFocusNode.requestFocus();
       });
     }
   }
@@ -54,8 +53,7 @@ class _SearchScreenState extends State<SearchScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final size = MediaQuery.of(context).size;
-    final isTV = PlatformDetector.isTV || size.width > 1200;
+    final isTV = PlatformDetector.isTV;
     final isMobile = PlatformDetector.isMobile;
     final isLandscape = isMobile && MediaQuery.of(context).size.width > 600;
     final statusBarHeight = isMobile ? MediaQuery.of(context).padding.top : 0.0;
@@ -70,6 +68,8 @@ class _SearchScreenState extends State<SearchScreen> {
         Expanded(child: _buildSearchResults()),
       ],
     );
+
+    if (widget.embedded) return content;
 
     if (isTV) {
       return Scaffold(
@@ -99,11 +99,6 @@ class _SearchScreenState extends State<SearchScreen> {
       );
     }
 
-    // 嵌入模式不使用Scaffold
-    if (widget.embedded) {
-      return content;
-    }
-
     return Scaffold(
       body: Container(
         decoration: BoxDecoration(
@@ -123,7 +118,7 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   Widget _buildSearchHeader() {
-    final isTV = PlatformDetector.isTV || PlatformDetector.useDPadNavigation;
+    final isTV = PlatformDetector.isTV;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final isMobile = PlatformDetector.isMobile;
     final isLandscape = isMobile && MediaQuery.of(context).size.width > 600;  // 与其他页面保持一致

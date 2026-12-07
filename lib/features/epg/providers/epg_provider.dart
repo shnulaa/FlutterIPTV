@@ -17,6 +17,8 @@ class EpgProvider extends ChangeNotifier {
   bool _pendingSilent = true;
   bool _pendingForceRefresh = false;
   Completer<bool>? _pendingLoadCompleter;
+  int _loadEpoch = 0;
+  bool _disposed = false;
 
   bool get isLoading => _isLoading;
   String? get error => _error ?? _epgService.lastError;
@@ -49,6 +51,7 @@ class EpgProvider extends ChangeNotifier {
     bool silent = true,
     bool forceRefresh = false,
   }) async {
+    if (_disposed) return false;
     final trimmedUrl = url.trim();
     if (trimmedUrl.isEmpty) {
       _error = 'EPG 链接为空';
@@ -62,13 +65,17 @@ class EpgProvider extends ChangeNotifier {
 
     // If a load is currently in flight, wait for its real result instead of returning false immediately!
     if (_isLoading) {
-      if (_loadingUrl == trimmedUrl && !forceRefresh && _activeLoadCompleter != null) {
-        ServiceLocator.log.d('EPG: Already loading same URL, awaiting in-flight result');
+      if (_loadingUrl == trimmedUrl &&
+          !forceRefresh &&
+          _activeLoadCompleter != null) {
+        ServiceLocator.log
+            .d('EPG: Already loading same URL, awaiting in-flight result');
         return _activeLoadCompleter!.future;
       }
 
       // Queue the newer URL (e.g. user saved a new EPG URL in Settings or playlist EPG overrode fallback)
-      if (_pendingLoadCompleter != null && !_pendingLoadCompleter!.isCompleted) {
+      if (_pendingLoadCompleter != null &&
+          !_pendingLoadCompleter!.isCompleted) {
         _pendingLoadCompleter!.complete(false);
       }
       final pendingCompleter = Completer<bool>();
@@ -80,15 +87,18 @@ class EpgProvider extends ChangeNotifier {
 
       // User-initiated load (!silent or forceRefresh): cancel any slow background download immediately
       if (!silent || forceRefresh) {
-        ServiceLocator.log.d('EPG: Cancelling in-flight background load for user-requested URL: $trimmedUrl');
+        ServiceLocator.log.d(
+            'EPG: Cancelling in-flight background load for user-requested URL: $trimmedUrl');
         _epgService.cancelActiveLoad();
       } else {
-        ServiceLocator.log.d('EPG: Queued EPG URL while current load finishes: $trimmedUrl');
+        ServiceLocator.log
+            .d('EPG: Queued EPG URL while current load finishes: $trimmedUrl');
       }
       return pendingCompleter.future;
     }
 
     final currentCompleter = Completer<bool>();
+    final epoch = _loadEpoch;
     _activeLoadCompleter = currentCompleter;
     _isLoading = true;
     _loadingUrl = trimmedUrl;
@@ -103,16 +113,19 @@ class EpgProvider extends ChangeNotifier {
 
     try {
       // Try primary URL first
-      ServiceLocator.log.d('EPG: Attempting to load from primary URL: $trimmedUrl');
+      ServiceLocator.log
+          .d('EPG: Attempting to load from primary URL: $trimmedUrl');
       success = await _epgService.loadFromUrl(
         trimmedUrl,
         forceRefresh: forceRefresh,
         onStaleDataLoaded: () {
+          if (epoch != _loadEpoch) return;
           _loadedUrl = trimmedUrl;
           _lastUpdate = _epgService.lastUpdate;
           notifyListeners();
         },
       );
+      if (epoch != _loadEpoch) return false;
 
       if (success) {
         _loadedUrl = trimmedUrl;
@@ -123,16 +136,19 @@ class EpgProvider extends ChangeNotifier {
           fallbackUrl.trim().isNotEmpty &&
           fallbackUrl.trim() != trimmedUrl) {
         final fb = fallbackUrl.trim();
-        ServiceLocator.log.d('EPG: Primary URL failed, trying fallback URL: $fb');
+        ServiceLocator.log
+            .d('EPG: Primary URL failed, trying fallback URL: $fb');
         success = await _epgService.loadFromUrl(
           fb,
           forceRefresh: forceRefresh,
           onStaleDataLoaded: () {
+            if (epoch != _loadEpoch) return;
             _loadedUrl = fb;
             _lastUpdate = _epgService.lastUpdate;
             notifyListeners();
           },
         );
+        if (epoch != _loadEpoch) return false;
 
         if (success) {
           _loadedUrl = fb;
@@ -145,59 +161,59 @@ class EpgProvider extends ChangeNotifier {
         _error = _epgService.lastError ?? 'EPG 加载失败';
       }
     } catch (e) {
-      _error = e.toString();
+      if (epoch == _loadEpoch) _error = e.toString();
       ServiceLocator.log.w('EPG: Error loading', error: e);
       success = false;
     } finally {
-      _isLoading = false;
-      _loadingUrl = null;
       if (!currentCompleter.isCompleted) {
-        currentCompleter.complete(success);
+        currentCompleter.complete(epoch == _loadEpoch && success);
       }
       if (identical(_activeLoadCompleter, currentCompleter)) {
+        _isLoading = false;
+        _loadingUrl = null;
         _activeLoadCompleter = null;
-      }
 
-      // Always notify UI when EPG data becomes available so Home/Channels cards update immediately
-      if (success || !silent) {
-        notifyListeners();
-      }
+        if (success || !silent) notifyListeners();
 
-      // Run any queued EPG URL and forward its real result to the awaiting caller
-      final nextUrl = _pendingUrl;
-      final nextCompleter = _pendingLoadCompleter;
-      if (nextUrl != null) {
-        final nextFallback = _pendingFallbackUrl;
-        final nextSilent = _pendingSilent;
-        final nextForce = _pendingForceRefresh;
-        _pendingUrl = null;
-        _pendingFallbackUrl = null;
-        _pendingLoadCompleter = null;
-
-        unawaited(() async {
-          bool nextSuccess = false;
-          try {
-            if (!nextForce && nextUrl == _loadedUrl && hasData) {
-              nextSuccess = true;
-            } else {
-              nextSuccess = await loadEpg(
-                nextUrl,
-                fallbackUrl: nextFallback,
-                silent: nextSilent,
-                forceRefresh: nextForce,
-              );
-            }
-          } catch (_) {
-            nextSuccess = false;
-          }
-          if (nextCompleter != null && !nextCompleter.isCompleted) {
-            nextCompleter.complete(nextSuccess);
-          }
-        }());
+        if (epoch == _loadEpoch) _runPendingLoad();
       }
     }
 
     return success;
+  }
+
+  void _runPendingLoad() {
+    final nextUrl = _pendingUrl;
+    final nextCompleter = _pendingLoadCompleter;
+    if (nextUrl != null) {
+      final nextFallback = _pendingFallbackUrl;
+      final nextSilent = _pendingSilent;
+      final nextForce = _pendingForceRefresh;
+      _pendingUrl = null;
+      _pendingFallbackUrl = null;
+      _pendingLoadCompleter = null;
+
+      unawaited(() async {
+        bool nextSuccess = false;
+        try {
+          if (!nextForce && nextUrl == _loadedUrl && hasData) {
+            nextSuccess = true;
+          } else {
+            nextSuccess = await loadEpg(
+              nextUrl,
+              fallbackUrl: nextFallback,
+              silent: nextSilent,
+              forceRefresh: nextForce,
+            );
+          }
+        } catch (_) {
+          nextSuccess = false;
+        }
+        if (nextCompleter != null && !nextCompleter.isCompleted) {
+          nextCompleter.complete(nextSuccess);
+        }
+      }());
+    }
   }
 
   /// 获取频道当前节目
@@ -216,11 +232,32 @@ class EpgProvider extends ChangeNotifier {
   }
 
   void clear() {
+    _cancelLoads();
     _epgService.clear();
     _lastUpdate = null;
     _loadedUrl = null;
     _error = null;
     notifyListeners();
+  }
+
+  void _cancelLoads() {
+    _loadEpoch++;
+    _isLoading = false;
+    _loadingUrl = null;
+    _activeLoadCompleter?.complete(false);
+    _pendingLoadCompleter?.complete(false);
+    _activeLoadCompleter = null;
+    _pendingLoadCompleter = null;
+    _pendingUrl = null;
+    _pendingFallbackUrl = null;
+    _epgService.cancelActiveLoad();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _cancelLoads();
+    super.dispose();
   }
 
   Future<void> refresh() async {

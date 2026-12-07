@@ -24,6 +24,7 @@ class ScreenPlayerState {
   int _playRequest = 0;
   int? _openingRequest;
   int? _recoveringRequest;
+  bool _pendingHistory = false;
   
   // 视频信息
   int videoWidth = 0;
@@ -33,16 +34,28 @@ class ScreenPlayerState {
   double networkSpeed = 0;
   
   ScreenPlayerState();
+
+  void _resetMediaInfo() {
+    position = Duration.zero;
+    duration = Duration.zero;
+    videoWidth = 0;
+    videoHeight = 0;
+    bitrate = 0;
+    fps = 0;
+    networkSpeed = 0;
+  }
   
   Future<void> dispose({bool keepChannel = false}) async {
     _playRequest++;
     _openingRequest = null;
+    _pendingHistory = false;
     final oldPlayer = player;
     player = null;
     videoController = null;
     if (!keepChannel) channel = null;
     isPlaying = false;
     isLoading = false;
+    _resetMediaInfo();
     if (oldPlayer == null) return;
     try {
       await oldPlayer.dispose();
@@ -54,9 +67,18 @@ class ScreenPlayerState {
 
 class MultiScreenProvider extends ChangeNotifier {
   MultiScreenProvider({Future<String> Function(String url)? resolveUrl})
-      : _resolveUrl = resolveUrl ?? _resolveStreamUrl;
+      : _resolveUrl = resolveUrl ?? _resolveStreamUrl,
+        _createTestPlayer = null;
+
+  @visibleForTesting
+  MultiScreenProvider.withPlayers({
+    required Future<String> Function(String) resolveUrl,
+    required Player Function(bool software) createPlayer,
+  })  : _resolveUrl = resolveUrl,
+        _createTestPlayer = createPlayer;
 
   final Future<String> Function(String url) _resolveUrl;
+  final Player Function(bool software)? _createTestPlayer;
   bool _disposed = false;
 
   static Future<String> _resolveStreamUrl(String url) =>
@@ -221,8 +243,17 @@ class MultiScreenProvider extends ChangeNotifier {
   }) async {
     final oldChannel = screen.channel;
     final playUrl = channel.currentUrl;
-    if (!useSoftwareDecoding && screen.isPlaying && oldChannel != null &&
-        oldChannel.id == channel.id && oldChannel.currentUrl == playUrl) return;
+    final sameChannel = oldChannel != null && _matchesChannel(oldChannel, channel);
+    if (!useSoftwareDecoding &&
+        screen.isPlaying &&
+        sameChannel &&
+        oldChannel.currentUrl == playUrl) {
+      return;
+    }
+
+    final restorePreferredDecoder = !sameChannel &&
+        screen.isSoftwareDecoding &&
+        _decodingMode != 'software';
 
     final request = ++screen._playRequest;
     screen._openingRequest = null;
@@ -230,20 +261,14 @@ class MultiScreenProvider extends ChangeNotifier {
     screen.isLoading = true;
     screen.error = null;
     screen.channel = channel;
-    screen.position = Duration.zero;
-    screen.duration = Duration.zero;
+    screen._pendingHistory = !skipHistory || (sameChannel && screen._pendingHistory);
+    screen._resetMediaInfo();
     notifyListeners();
     if (!_isCurrent(index, screen, request)) return;
-    final id = channel.id;
-    if (!skipHistory && id != null) {
-      unawaited(ServiceLocator.watchHistory.addWatchHistory(id, channel.playlistId));
-    }
-
     try {
       final oldPlayer = screen.player;
       if (oldPlayer != null) {
-        if (useSoftwareDecoding) {
-          screen.isSoftwareDecoding = true;
+        if (useSoftwareDecoding || restorePreferredDecoder) {
           screen.player = null;
           screen.videoController = null;
           await oldPlayer.dispose();
@@ -266,6 +291,7 @@ class MultiScreenProvider extends ChangeNotifier {
 
       _applyVolumeToScreen(index);
       screen.isLoading = player.state.buffering;
+      _recordHistoryIfReady(screen);
       notifyListeners();
     } catch (error) {
       await _recoverPlayback(index, screen, request, error.toString());
@@ -280,22 +306,26 @@ class MultiScreenProvider extends ChangeNotifier {
       if (!isCurrentPlayer()) return;
       screen.isPlaying = playing;
       if (playing) _applyVolumeToScreen(index);
+      _recordHistoryIfReady(screen);
       notifyListeners();
     });
     player.stream.width.listen((width) {
       if (!isCurrentPlayer() || screen.videoWidth == (width ?? 0)) return;
       screen.videoWidth = width ?? 0;
+      _recordHistoryIfReady(screen);
       notifyListeners();
     });
     player.stream.height.listen((height) {
       if (!isCurrentPlayer() || screen.videoHeight == (height ?? 0)) return;
       screen.videoHeight = height ?? 0;
+      _recordHistoryIfReady(screen);
       notifyListeners();
     });
     player.stream.position.listen((position) {
       if (!isCurrentPlayer()) return;
       final previous = screen.position;
       screen.position = position;
+      _recordHistoryIfReady(screen);
       if (index == _activeScreenIndex && position.inSeconds != previous.inSeconds) {
         notifyListeners();
       }
@@ -316,8 +346,21 @@ class MultiScreenProvider extends ChangeNotifier {
     });
   }
 
+  void _recordHistoryIfReady(ScreenPlayerState screen) {
+    if (!screen._pendingHistory || !screen.isPlaying ||
+        (screen.position == Duration.zero &&
+            (screen.videoWidth == 0 || screen.videoHeight == 0))) return;
+    screen._pendingHistory = false;
+    final channel = screen.channel!;
+    final id = channel.id;
+    if (id != null) {
+      unawaited(ServiceLocator.watchHistory.addWatchHistory(id, channel.playlistId));
+    }
+  }
+
   Player _createPlayerForScreen(int screenIndex, {required bool useSoftwareDecoding}) {
     final screen = _screens[screenIndex];
+    final effectiveSoftware = useSoftwareDecoding || _decodingMode == 'software';
 
     final bufferSize = switch (_bufferStrength) {
       'fast' => 32 * 1024 * 1024,
@@ -340,7 +383,8 @@ class MultiScreenProvider extends ChangeNotifier {
         break;
     }
 
-    final player = Player(
+    final createTestPlayer = _createTestPlayer;
+    final player = createTestPlayer?.call(effectiveSoftware) ?? Player(
       configuration: PlayerConfiguration(
         bufferSize: bufferSize,
         vo: vo,
@@ -348,7 +392,6 @@ class MultiScreenProvider extends ChangeNotifier {
     );
     screen.player = player;
 
-    final effectiveSoftware = useSoftwareDecoding || _decodingMode == 'software';
     String? hwdecMode;
     if (effectiveSoftware) {
       hwdecMode = 'no';
@@ -370,13 +413,15 @@ class MultiScreenProvider extends ChangeNotifier {
       }
     }
 
-    screen.videoController = VideoController(
-      player,
-      configuration: VideoControllerConfiguration(
-        hwdec: hwdecMode,
-        enableHardwareAcceleration: !effectiveSoftware,
-      ),
-    );
+    if (createTestPlayer == null) {
+      screen.videoController = VideoController(
+        player,
+        configuration: VideoControllerConfiguration(
+          hwdec: hwdecMode,
+          enableHardwareAcceleration: !effectiveSoftware,
+        ),
+      );
+    }
     screen.isSoftwareDecoding = effectiveSoftware;
     screen.softwareFallbackAttempted = effectiveSoftware;
     _listenToScreen(screenIndex, screen, player);
@@ -420,6 +465,7 @@ class MultiScreenProvider extends ChangeNotifier {
       );
     } else {
       screen.error = error;
+      screen.isPlaying = false;
       screen.isLoading = false;
       notifyListeners();
     }
@@ -455,6 +501,16 @@ class MultiScreenProvider extends ChangeNotifier {
     final screen = _screens[screenIndex];
     _screens[screenIndex] = ScreenPlayerState();
     unawaited(screen.dispose());
+    if (screenIndex == _activeScreenIndex) {
+      final playing = _screens.indexWhere((candidate) => candidate.isPlaying);
+      final next = playing >= 0
+          ? playing
+          : _screens.indexWhere((candidate) => candidate.channel != null);
+      if (next >= 0) {
+        setActiveScreen(next);
+        return;
+      }
+    }
     notifyListeners();
   }
 
@@ -506,30 +562,27 @@ class MultiScreenProvider extends ChangeNotifier {
   }
 
   // 切换到下一个频道（在活动屏幕）
-  void playNextOnActiveScreen(List<Channel> channels) {
-    final currentChannel = _screens[_activeScreenIndex].channel;
-    if (currentChannel == null || channels.isEmpty) return;
-    
-    // 使用 id 或 name 进行比较，而不是 url（因为同一频道可能有多个源）
-    final currentIndex = channels.indexWhere((c) => c.id == currentChannel.id || c.name == currentChannel.name);
-    if (currentIndex == -1) return;
-    
-    final nextIndex = (currentIndex + 1) % channels.length;
-    playChannelOnScreen(_activeScreenIndex, channels[nextIndex]);
-  }
+  void playNextOnActiveScreen(List<Channel> channels) =>
+      _moveChannel(channels, 1);
 
   // 切换到上一个频道（在活动屏幕）
-  void playPreviousOnActiveScreen(List<Channel> channels) {
-    final currentChannel = _screens[_activeScreenIndex].channel;
-    if (currentChannel == null || channels.isEmpty) return;
-    
-    // 使用 id 或 name 进行比较，而不是 url（因为同一频道可能有多个源）
-    final currentIndex = channels.indexWhere((c) => c.id == currentChannel.id || c.name == currentChannel.name);
-    if (currentIndex == -1) return;
-    
-    final prevIndex = (currentIndex - 1 + channels.length) % channels.length;
-    playChannelOnScreen(_activeScreenIndex, channels[prevIndex]);
+  void playPreviousOnActiveScreen(List<Channel> channels) =>
+      _moveChannel(channels, -1);
+
+  void _moveChannel(List<Channel> channels, int delta) {
+    final current = activeChannel;
+    if (current == null) return;
+    final index = channels.indexWhere((candidate) => _matchesChannel(current, candidate));
+    if (index >= 0) {
+      playChannelOnScreen(_activeScreenIndex, channels[(index + delta) % channels.length]);
+    }
   }
+
+  bool _matchesChannel(Channel expected, Channel candidate) =>
+      expected.playlistId == candidate.playlistId &&
+      (expected.id != null
+          ? expected.id == candidate.id
+          : expected.name == candidate.name && expected.url == candidate.url);
 
   bool shouldShowProgressBarForActiveScreen(String progressBarMode) {
     final screen = activeScreen;
@@ -548,17 +601,16 @@ class MultiScreenProvider extends ChangeNotifier {
   }
 
   Future<void> togglePlayPauseOnActiveScreen() async {
+    final index = _activeScreenIndex;
     final screen = activeScreen;
     final player = screen.player;
     if (player == null) return;
-    if (screen.isPlaying) {
-      await player.pause();
-      screen.isPlaying = false;
-    } else {
-      await player.play();
-      screen.isPlaying = true;
+    final request = screen._playRequest;
+    await player.playOrPause();
+    if (_isCurrent(index, screen, request) && identical(screen.player, player)) {
+      screen.isPlaying = player.state.playing;
+      notifyListeners();
     }
-    notifyListeners();
   }
 
   void setVolume(double volume) {

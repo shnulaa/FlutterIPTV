@@ -7,7 +7,7 @@
 #include <flutter/standard_method_codec.h>
 
 #include <memory>
-
+#include "playback_window.h"
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
@@ -25,6 +25,8 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  PlaybackFullscreen playback_fullscreen_;
+
   // The project to run.
   flutter::DartProject project_;
 

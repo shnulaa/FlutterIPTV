@@ -92,7 +92,8 @@ class _QrImportDialogState extends State<QrImportDialog> {
         // 设置新导入的播放列表为激活状态
         final playlistProvider = context.read<PlaylistProvider>();
         final favoritesProvider = context.read<FavoritesProvider>();
-        playlistProvider.setActivePlaylist(playlist, favoritesProvider: favoritesProvider);
+        await playlistProvider.setActivePlaylist(playlist, favoritesProvider: favoritesProvider);
+        if (!mounted || playlistProvider.activePlaylist?.id != playlist.id) return;
 
         // 加载新播放列表的频道
         final channelProvider = context.read<ChannelProvider>();
@@ -107,7 +108,7 @@ class _QrImportDialogState extends State<QrImportDialog> {
           final epgProvider = context.read<EpgProvider>();
           
           if (settingsProvider.enableEpg) {
-            final playlistEpgUrl = provider.lastExtractedEpgUrl;
+            final playlistEpgUrl = playlist.epgUrl;
             final fallbackEpgUrl = settingsProvider.epgUrl;
             
             if (playlistEpgUrl != null && playlistEpgUrl.isNotEmpty) {
@@ -169,7 +170,8 @@ class _QrImportDialogState extends State<QrImportDialog> {
         // 设置新导入的播放列表为激活状态
         final playlistProvider = context.read<PlaylistProvider>();
         final favoritesProvider = context.read<FavoritesProvider>();
-        playlistProvider.setActivePlaylist(playlist, favoritesProvider: favoritesProvider);
+        await playlistProvider.setActivePlaylist(playlist, favoritesProvider: favoritesProvider);
+        if (!mounted || playlistProvider.activePlaylist?.id != playlist.id) return;
 
         // 加载新播放列表的频道
         final channelProvider = context.read<ChannelProvider>();
@@ -184,7 +186,7 @@ class _QrImportDialogState extends State<QrImportDialog> {
           final epgProvider = context.read<EpgProvider>();
           
           if (settingsProvider.enableEpg) {
-            final playlistEpgUrl = provider.lastExtractedEpgUrl;
+            final playlistEpgUrl = playlist.epgUrl;
             final fallbackEpgUrl = settingsProvider.epgUrl;
             
             if (playlistEpgUrl != null && playlistEpgUrl.isNotEmpty) {

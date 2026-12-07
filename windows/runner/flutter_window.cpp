@@ -62,31 +62,8 @@ bool RestoreWindowBounds(HWND window, const flutter::EncodableValue* arguments) 
     }
     values[i] = *value;
   }
-  int x = values[0];
-  int y = values[1];
-  int width = values[2];
-  int height = values[3];
-  if (width <= 0 || height <= 0) {
-    return false;
-  }
-
-  RECT target{x, y, x + width, y + height};
-  if (!MonitorFromRect(&target, MONITOR_DEFAULTTONULL)) {
-    const HMONITOR monitor =
-        MonitorFromRect(&target, MONITOR_DEFAULTTONEAREST);
-    MONITORINFO info{};
-    info.cbSize = sizeof(info);
-    if (!GetMonitorInfo(monitor, &info)) {
-      return false;
-    }
-    const RECT& work_area = info.rcWork;
-    width = std::min<int>(width, work_area.right - work_area.left);
-    height = std::min<int>(height, work_area.bottom - work_area.top);
-    x = std::clamp<int>(x, work_area.left, work_area.right - width);
-    y = std::clamp<int>(y, work_area.top, work_area.bottom - height);
-  }
-  return SetWindowPos(window, nullptr, x, y, width, height,
-                      SWP_NOZORDER | SWP_NOACTIVATE) != FALSE;
+  return RestorePlaybackWindowBounds(window, values[0], values[1], values[2],
+                                     values[3]);
 }
 
 }  // namespace
@@ -126,6 +103,15 @@ bool FlutterWindow::OnCreate() {
         } else if (call.method_name() == "restoreWindowBounds") {
           result->Success(flutter::EncodableValue(
               RestoreWindowBounds(GetHandle(), call.arguments())));
+        } else if (call.method_name() == "isPlaybackFullscreen") {
+          result->Success(
+              flutter::EncodableValue(playback_fullscreen_.enabled()));
+        } else if (call.method_name() == "setPlaybackFullscreen") {
+          const auto* enabled = call.arguments()
+                                    ? std::get_if<bool>(call.arguments())
+                                    : nullptr;
+          result->Success(flutter::EncodableValue(
+              enabled && playback_fullscreen_.Set(GetHandle(), *enabled)));
         } else {
           result->NotImplemented();
         }
@@ -144,6 +130,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  playback_fullscreen_.Reset();
   window_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -168,7 +155,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   switch (message) {
     case WM_FONTCHANGE:
-      flutter_controller_->engine()->ReloadSystemFonts();
+      if (flutter_controller_ && flutter_controller_->engine()) {
+        flutter_controller_->engine()->ReloadSystemFonts();
+      }
       break;
   }
 

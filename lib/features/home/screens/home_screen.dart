@@ -949,7 +949,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
     } else if (lastChannel != null) {
       // 恢复单频道播放
       ServiceLocator.log.d('恢复单频道播放: ${lastChannel.name}', tag: 'HomeScreen');
-      _playChannel(lastChannel);
+      _playChannel(lastChannel, forceSingleScreen: true);
     }
   }
 
@@ -1508,11 +1508,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
     NativePlayerChannel.setProviders(
         favoritesProvider, channelProvider, settingsProvider);
 
-    if (settingsProvider.rememberLastChannel && channel.id != null) {
-      // 保存单频道播放状态
-      settingsProvider.saveLastSingleChannel(channel.id);
-    }
-
     // 检查是否启用了分屏模式
     if (settingsProvider.enableMultiScreen && !forceSingleScreen) {
       // TV 端使用原生分屏播放器
@@ -1584,6 +1579,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
       'channelId': channel.id,
       'channelName': channel.name,
       'channelLogo': channel.logoUrl,
+      if (forceSingleScreen) 'isMultiScreen': false,
     });
   }
 

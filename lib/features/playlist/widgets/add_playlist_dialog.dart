@@ -819,7 +819,8 @@ class _AddPlaylistDialogState extends State<AddPlaylistDialog> {
       final playlist = await provider.addPlaylistFromUrl(name, url, mergeRule: settings.channelMergeRule);
 
       if (playlist != null && mounted) {
-        provider.setActivePlaylist(playlist, favoritesProvider: context.read<FavoritesProvider>());
+        await provider.setActivePlaylist(playlist, favoritesProvider: context.read<FavoritesProvider>());
+        if (!mounted || provider.activePlaylist?.id != playlist.id) return;
         await context.read<ChannelProvider>().loadChannels(playlist.id!);
 
         if (mounted) {
@@ -827,7 +828,7 @@ class _AddPlaylistDialogState extends State<AddPlaylistDialog> {
           final epgProvider = context.read<EpgProvider>();
           
           if (settingsProvider.enableEpg) {
-            final playlistEpgUrl = provider.lastExtractedEpgUrl;
+            final playlistEpgUrl = playlist.epgUrl;
             final fallbackEpgUrl = settingsProvider.epgUrl;
             
             // Background loading after import - don't block UI
@@ -906,7 +907,8 @@ class _AddPlaylistDialogState extends State<AddPlaylistDialog> {
 
           if (mounted) {
             if (playlist != null) {
-              provider.setActivePlaylist(playlist, favoritesProvider: context.read<FavoritesProvider>());
+              await provider.setActivePlaylist(playlist, favoritesProvider: context.read<FavoritesProvider>());
+              if (!mounted || provider.activePlaylist?.id != playlist.id) return;
               await context.read<ChannelProvider>().loadChannels(playlist.id!);
 
               if (mounted) {
@@ -914,7 +916,7 @@ class _AddPlaylistDialogState extends State<AddPlaylistDialog> {
                 final epgProvider = context.read<EpgProvider>();
                 
                 if (settingsProvider.enableEpg) {
-                  final playlistEpgUrl = provider.lastExtractedEpgUrl;
+                  final playlistEpgUrl = playlist.epgUrl;
                   final fallbackEpgUrl = settingsProvider.epgUrl;
                   
                   // Background loading after import - don't block UI

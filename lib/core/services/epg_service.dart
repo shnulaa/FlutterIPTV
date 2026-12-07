@@ -84,6 +84,7 @@ class EpgService {
   /// 中断当前正在下载的 EPG 请求（如用户在设置中保存了新的 EPG 链接时）
   void cancelActiveLoad() {
     _loadGeneration++;
+    _isLoading = false;
     try {
       _activeClient?.close(force: true);
     } catch (_) {}
@@ -255,7 +256,11 @@ class EpgService {
         'EPG: Loaded ${_programs.length} channels, ${_programs.values.fold(0, (sum, list) => sum + list.length)} programs');
   }
 
-  Future<bool> _tryLoadDiskCache(String url, {required Duration maxAge}) async {
+  Future<bool> _tryLoadDiskCache(
+    String url, {
+    required Duration maxAge,
+    required int expectedGeneration,
+  }) async {
     try {
       final cacheFile = await _getCacheFile();
       if (cacheFile == null || !await cacheFile.exists()) return false;
@@ -268,7 +273,7 @@ class EpgService {
         'expectedUrl': url,
         'maxAgeMs': maxAge.inMilliseconds,
       });
-      if (decoded == null) return false;
+      if (decoded == null || expectedGeneration != _loadGeneration) return false;
 
       final updatedAtMs = decoded['updatedAtMs'] as int;
       _applyParsedResult(
@@ -428,7 +433,8 @@ class EpgService {
     try {
       if (!forceRefresh) {
         final cacheHit =
-            await _tryLoadDiskCache(trimmedUrl, maxAge: _cacheFreshTtl);
+            await _tryLoadDiskCache(trimmedUrl, maxAge: _cacheFreshTtl, expectedGeneration: gen);
+        if (gen != _loadGeneration) return false;
         if (cacheHit) {
           return true;
         }
@@ -436,7 +442,9 @@ class EpgService {
         hasStaleCache = await _tryLoadDiskCache(
           trimmedUrl,
           maxAge: _cacheStaleFallbackTtl,
+          expectedGeneration: gen,
         );
+        if (gen != _loadGeneration) return false;
         if (hasStaleCache) {
           ServiceLocator.log.i(
               'EPG: Showing cached data (<24h) immediately while refreshing in background');
@@ -529,6 +537,7 @@ class EpgService {
       ServiceLocator.log.w('EPG: Parse returned null for $trimmedUrl (${download.bytes.length} bytes)');
       return hasStaleCache;
     } catch (e) {
+      if (gen != _loadGeneration) return false;
       _lastError = '$e';
       ServiceLocator.log.w('EPG: Error loading $trimmedUrl: $e');
       return hasStaleCache;

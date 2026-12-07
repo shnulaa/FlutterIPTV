@@ -6,6 +6,10 @@ class FavoritesProvider extends ChangeNotifier {
   static const String _favoritesTable = 'favorite_items';
 
   List<Channel> _favorites = [];
+  final _favoriteIds = <int>{};
+  int _loadRequest = 0;
+  bool _isReordering = false;
+  bool _disposed = false;
   bool _isLoading = false;
   String? _error;
   int? _activePlaylistId;
@@ -22,7 +26,9 @@ class FavoritesProvider extends ChangeNotifier {
   void setActivePlaylistId(int playlistId) {
     if (_activePlaylistId == playlistId) return;
     _activePlaylistId = playlistId;
-    _favorites = [];
+    _loadRequest++;
+    _isLoading = false;
+    _replaceFavorites([]);
     _error = null;
     ServiceLocator.log.d('设置激活的播放列表ID: $playlistId');
     notifyListeners();
@@ -116,12 +122,14 @@ class FavoritesProvider extends ChangeNotifier {
     try {
       final uri = Uri.parse(raw);
       if (uri.scheme.isEmpty || uri.host.isEmpty) return raw;
-      return uri.replace(
-        scheme: uri.scheme.toLowerCase(),
-        host: uri.host.toLowerCase(),
-        query: null,
-        fragment: null,
-      ).toString();
+      return uri
+          .replace(
+            scheme: uri.scheme.toLowerCase(),
+            host: uri.host.toLowerCase(),
+            query: null,
+            fragment: null,
+          )
+          .toString();
     } catch (_) {
       return raw;
     }
@@ -151,12 +159,15 @@ class FavoritesProvider extends ChangeNotifier {
   }
 
   Future<void> loadFavorites() async {
+    if (_disposed) return;
+    final request = ++_loadRequest;
     _isLoading = true;
     _error = null;
     notifyListeners();
 
     try {
       await _ensureStorage();
+      if (request != _loadRequest) return;
 
       if (_activePlaylistId == null) {
         final playlistResult = await ServiceLocator.database.query(
@@ -165,13 +176,12 @@ class FavoritesProvider extends ChangeNotifier {
           whereArgs: [1],
           limit: 1,
         );
+        if (request != _loadRequest) return;
 
         if (playlistResult.isNotEmpty) {
           _activePlaylistId = playlistResult.first['id'] as int;
         } else {
-          _favorites = [];
-          _isLoading = false;
-          notifyListeners();
+          _replaceFavorites([]);
           return;
         }
       }
@@ -183,11 +193,17 @@ class FavoritesProvider extends ChangeNotifier {
         WHERE playlist_id = ?
         ORDER BY position ASC, created_at DESC
       ''', [playlistId]);
+      if (request != _loadRequest) return;
+      if (favoriteRows.isEmpty) {
+        _replaceFavorites([]);
+        return;
+      }
 
       final channelRows = await ServiceLocator.database.rawQuery('''
         SELECT * FROM channels
         WHERE is_active = 1 AND playlist_id = ?
       ''', [playlistId]);
+      if (request != _loadRequest) return;
 
       final channelsByKey = <String, Channel>{};
       final channelsByLegacyKey = <String, Channel>{};
@@ -197,7 +213,8 @@ class FavoritesProvider extends ChangeNotifier {
       for (final row in channelRows) {
         final channel = Channel.fromMap(row);
         channelsByKey.putIfAbsent(_channelKeyFor(channel), () => channel);
-        channelsByLegacyKey.putIfAbsent(_legacyChannelKey(channel), () => channel);
+        channelsByLegacyKey.putIfAbsent(
+            _legacyChannelKey(channel), () => channel);
 
         final nameKey = _normalizeName(channel.name);
         if (uniqueChannelsByName.containsKey(nameKey)) {
@@ -221,8 +238,7 @@ class FavoritesProvider extends ChangeNotifier {
 
         if (channel == null && storedName.isNotEmpty && storedUrl.isNotEmpty) {
           channel = channelsByLegacyKey[
-            '${_normalizeName(storedName)}|${_canonicalUrl(storedUrl)}'
-          ];
+              '${_normalizeName(storedName)}|${_canonicalUrl(storedUrl)}'];
         }
 
         if (channel == null && storedName.isNotEmpty) {
@@ -237,22 +253,29 @@ class FavoritesProvider extends ChangeNotifier {
         }
       }
 
-      _favorites = resolved;
+      _replaceFavorites(resolved);
       _error = null;
       ServiceLocator.log.d('加载了 ${_favorites.length} 个收藏频道');
     } catch (e) {
+      if (request != _loadRequest) return;
       _error = 'Failed to load favorites: $e';
-      _favorites = [];
       ServiceLocator.log.d('加载收藏夹失败: $e');
+    } finally {
+      if (request == _loadRequest) {
+        _isLoading = false;
+        notifyListeners();
+      }
     }
-
-    _isLoading = false;
-    notifyListeners();
   }
 
-  bool isFavorite(int channelId) {
-    return _favorites.any((c) => c.id == channelId);
+  void _replaceFavorites(List<Channel> favorites) {
+    _favorites = favorites;
+    _favoriteIds
+      ..clear()
+      ..addAll(favorites.map((channel) => channel.id).whereType<int>());
   }
+
+  bool isFavorite(int channelId) => _favoriteIds.contains(channelId);
 
   Future<bool> addFavorite(Channel channel) async {
     if (channel.id == null) return false;
@@ -263,8 +286,8 @@ class FavoritesProvider extends ChangeNotifier {
       _activePlaylistId ??= playlistId;
 
       if (_activePlaylistId != playlistId) {
-        ServiceLocator.log.w(
-          '拒绝跨播放列表添加收藏: active=$_activePlaylistId, channel=$playlistId');
+        ServiceLocator.log
+            .w('拒绝跨播放列表添加收藏: active=$_activePlaylistId, channel=$playlistId');
         return false;
       }
 
@@ -292,12 +315,14 @@ class FavoritesProvider extends ChangeNotifier {
         'created_at': DateTime.now().millisecondsSinceEpoch,
       });
 
-      _favorites.add(channel.copyWith(isFavorite: true));
-      notifyListeners();
+      if (!_disposed && _activePlaylistId == playlistId) {
+        _replaceFavorites([..._favorites, channel.copyWith(isFavorite: true)]);
+        notifyListeners();
+      }
       return true;
     } catch (e) {
       _error = 'Failed to add favorite: $e';
-      notifyListeners();
+      if (!_disposed) notifyListeners();
       return false;
     }
   }
@@ -313,20 +338,23 @@ class FavoritesProvider extends ChangeNotifier {
         }
       }
       if (channel == null) return false;
+      final playlistId = channel.playlistId;
 
       final key = _channelKeyFor(channel);
       await ServiceLocator.database.delete(
         _favoritesTable,
         where: 'playlist_id = ? AND channel_key = ?',
-        whereArgs: [_activePlaylistId, key],
+        whereArgs: [playlistId, key],
       );
 
-      _favorites.removeWhere((c) => c.id == channelId);
-      notifyListeners();
+      if (!_disposed && _activePlaylistId == playlistId) {
+        _replaceFavorites(_favorites.where((c) => c.id != channelId).toList());
+        notifyListeners();
+      }
       return true;
     } catch (e) {
       _error = 'Failed to remove favorite: $e';
-      notifyListeners();
+      if (!_disposed) notifyListeners();
       return false;
     }
   }
@@ -344,31 +372,55 @@ class FavoritesProvider extends ChangeNotifier {
   }
 
   Future<void> reorderFavorites(int oldIndex, int newIndex) async {
-    if (oldIndex == newIndex) return;
-
-    final channel = _favorites.removeAt(oldIndex);
-    _favorites.insert(newIndex > oldIndex ? newIndex - 1 : newIndex, channel);
-
+    final playlistId = _activePlaylistId;
+    final initial = _favorites;
+    if (_disposed ||
+        _isReordering ||
+        playlistId == null ||
+        oldIndex < 0 ||
+        oldIndex >= initial.length ||
+        newIndex < 0 ||
+        newIndex > initial.length) return;
+    final target = newIndex > oldIndex ? newIndex - 1 : newIndex;
+    if (target == oldIndex) return;
+    final reordered = List<Channel>.of(initial);
+    final channel = reordered.removeAt(oldIndex);
+    reordered.insert(target, channel);
+    _isReordering = true;
     try {
-      for (int i = 0; i < _favorites.length; i++) {
-        await ServiceLocator.database.update(
+      final batch = ServiceLocator.database.db.batch();
+      for (int i = 0; i < reordered.length; i++) {
+        batch.update(
           _favoritesTable,
           {'position': i},
           where: 'playlist_id = ? AND channel_key = ?',
-          whereArgs: [_activePlaylistId, _channelKeyFor(_favorites[i])],
+          whereArgs: [playlistId, _channelKeyFor(reordered[i])],
         );
       }
+      await batch.commit(noResult: true);
+      if (_disposed || _activePlaylistId != playlistId) return;
+      if (!identical(initial, _favorites)) {
+        await loadFavorites();
+        return;
+      }
+      _replaceFavorites(reordered);
+      _error = null;
+      notifyListeners();
     } catch (e) {
-      _error = 'Failed to reorder favorites: $e';
+      if (!_disposed && _activePlaylistId == playlistId) {
+        _error = 'Failed to reorder favorites: $e';
+        notifyListeners();
+      }
+    } finally {
+      _isReordering = false;
     }
-
-    notifyListeners();
   }
 
   Future<void> clearFavorites() async {
     try {
       await _ensureStorage();
-      if (_activePlaylistId == null) {
+      final playlistId = _activePlaylistId;
+      if (playlistId == null) {
         await loadFavorites();
         return;
       }
@@ -376,13 +428,22 @@ class FavoritesProvider extends ChangeNotifier {
       await ServiceLocator.database.delete(
         _favoritesTable,
         where: 'playlist_id = ?',
-        whereArgs: [_activePlaylistId],
+        whereArgs: [playlistId],
       );
-      _favorites.clear();
-      notifyListeners();
+      if (!_disposed && _activePlaylistId == playlistId) {
+        _replaceFavorites([]);
+        notifyListeners();
+      }
     } catch (e) {
       _error = 'Failed to clear favorites: $e';
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _loadRequest++;
+    super.dispose();
   }
 }

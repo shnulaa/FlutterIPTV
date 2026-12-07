@@ -298,6 +298,9 @@ class AppStrings {
   // More UI strings
   String get more => _localizedValues['more']!;
   String get close => _localizedValues['close']!;
+  String get minimizeWindow => _localizedValues['minimizeWindow']!;
+  String get maximizeWindow => _localizedValues['maximizeWindow']!;
+  String get restoreWindow => _localizedValues['restoreWindow']!;
   String get startingServer => _localizedValues['startingServer']!;
   String get selectM3uFile => _localizedValues['selectM3uFile']!;
   String get noFileSelected => _localizedValues['noFileSelected']!;
@@ -914,6 +917,9 @@ class _AppStringsDelegate extends LocalizationsDelegate<AppStrings> {
     // More UI strings
     'more': '更多',
     'close': '关闭',
+    'minimizeWindow': '最小化窗口',
+    'maximizeWindow': '最大化窗口',
+    'restoreWindow': '还原窗口',
     'startingServer': '正在启动服务...',
     'selectM3uFile': '请在文件管理器中选择播放列表文件（M3U/M3U8/TXT）',
     'noFileSelected': '未选择文件。请确保您的设备已连接USB存储设备或已配置网络存储。',
@@ -1498,6 +1504,9 @@ class _AppStringsDelegate extends LocalizationsDelegate<AppStrings> {
     // More UI strings
     'more': 'More',
     'close': 'Close',
+    'minimizeWindow': 'Minimize window',
+    'maximizeWindow': 'Maximize window',
+    'restoreWindow': 'Restore window',
     'startingServer': 'Starting server...',
     'selectM3uFile': 'Please select a playlist file (M3U/M3U8/TXT)',
     'noFileSelected':

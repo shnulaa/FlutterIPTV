@@ -9,10 +9,8 @@ import '../../../core/widgets/channel_logo_widget.dart';
 import '../../../core/widgets/auto_scroll_text.dart';
 import '../../../core/platform/platform_detector.dart';
 import '../../../core/platform/windows_pip_channel.dart';
-import '../../../core/platform/windows_fullscreen_native.dart';
 import '../../../core/i18n/app_strings.dart';
 import '../../../core/services/epg_service.dart';
-import '../../../core/services/service_locator.dart';
 import '../providers/multi_screen_provider.dart';
 import '../../settings/providers/settings_provider.dart';
 import '../../epg/providers/epg_provider.dart';
@@ -39,89 +37,35 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
   String? _selectedCategory;
   Timer? _hideControlsTimer;
   bool _isWindowFullscreen = false;
-  DateTime? _lastFullScreenToggle;
   int? _hoveredScreenIndex;
+  final _seekPreviews = <int, ({Object? player, Object channel, double value})>{};
+  late final _clock = Stream<int>.periodic(
+    const Duration(seconds: 1),
+    (_) => DateTime.now().millisecondsSinceEpoch ~/ 60000,
+  ).distinct().asBroadcastStream(
+    onListen: (subscription) => subscription.resume(),
+    onCancel: (subscription) => subscription.pause(),
+  );
 
   @override
   void initState() {
     super.initState();
-    WindowsPipChannel.pipModeNotifier.addListener(_syncWindowFullscreenState);
+    WindowsPipChannel.fullscreenNotifier.addListener(_syncWindowFullscreenState);
     _syncWindowFullscreenState();
   }
 
   @override
   void dispose() {
-    WindowsPipChannel.pipModeNotifier.removeListener(_syncWindowFullscreenState);
+    WindowsPipChannel.fullscreenNotifier.removeListener(_syncWindowFullscreenState);
     _hideControlsTimer?.cancel();
     super.dispose();
   }
 
-  Future<void> _syncWindowFullscreenState() async {
-    if (!mounted) return;
-    if (PlatformDetector.isWindows) {
-      final isMini = WindowsPipChannel.isInPipMode;
-      final fullscreen = !isMini &&
-          (WindowsFullscreenNative.hasNativeFullscreen ||
-              await windowManager.isFullScreen());
-      if (!mounted || isMini != WindowsPipChannel.isInPipMode) return;
-      setState(() => _isWindowFullscreen = fullscreen);
-      return;
-    }
-    if (PlatformDetector.isDesktop) {
-      final isFullscreen = await windowManager.isFullScreen();
-      if (!mounted) return;
-      setState(() => _isWindowFullscreen = isFullscreen);
+  void _syncWindowFullscreenState() {
+    if (mounted) {
+      setState(() => _isWindowFullscreen = WindowsPipChannel.isFullscreen);
     }
   }
-
-  void _toggleWindowFullscreen() {
-    if (!PlatformDetector.isDesktop) return;
-    if (PlatformDetector.isWindows) {
-      final now = DateTime.now();
-      if (_lastFullScreenToggle != null &&
-          now.difference(_lastFullScreenToggle!).inMilliseconds < 200) {
-        return;
-      }
-      _lastFullScreenToggle = now;
-
-      final success = WindowsFullscreenNative.toggleFullScreen();
-      if (success) {
-        Future.microtask(() {
-          if (mounted) {
-            setState(() {
-              _isWindowFullscreen = WindowsFullscreenNative.isFullScreen();
-            });
-          }
-        });
-      } else {
-        ServiceLocator.log.d(
-            'MultiScreenPlayer: Native fullscreen failed, falling back to window_manager');
-        windowManager
-            .isFullScreen()
-            .then((value) => windowManager.setFullScreen(!value));
-        Future.microtask(() {
-          if (mounted) {
-            windowManager.isFullScreen().then((value) {
-              if (mounted) setState(() => _isWindowFullscreen = value);
-            });
-          }
-        });
-      }
-      return;
-    }
-
-    windowManager
-        .isFullScreen()
-        .then((value) => windowManager.setFullScreen(!value));
-    Future.microtask(() {
-      if (mounted) {
-        windowManager
-            .isFullScreen()
-            .then((value) => setState(() => _isWindowFullscreen = value));
-      }
-    });
-  }
-
   @override
   Widget build(BuildContext context) {
     return Consumer<MultiScreenProvider>(
@@ -291,7 +235,7 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
                       : Icons.fullscreen_rounded,
                   color: Colors.white,
                 ),
-                onPressed: _toggleWindowFullscreen,
+                onPressed: WindowsPipChannel.toggleFullscreen,
                 tooltip: _isWindowFullscreen ? '退出全屏' : '全屏',
               ),
             IconButton(
@@ -324,9 +268,23 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
                 durationSeconds > 0 &&
                 durationSeconds <= 86400));
     final maxDuration = durationSeconds > 0 ? durationSeconds.toDouble() : 1.0;
-    final currentPosition =
-        screen.position.inSeconds.toDouble().clamp(0.0, maxDuration).toDouble();
+    final player = screen.player;
+    final preview = _seekPreviews[index];
+    final previewValue = preview != null &&
+        identical(preview.player, player) &&
+        identical(preview.channel, channel)
+        ? preview.value
+        : null;
+    final currentPosition = (previewValue ?? screen.position.inSeconds.toDouble())
+        .clamp(0.0, maxDuration).toDouble();
     final scrim = AppTheme.getPlaybackScrim(context);
+
+    void seek(double value) {
+      if (!identical(screen.player, player) ||
+          !identical(screen.channel, channel)) return;
+      multiScreenProvider.setActiveScreen(index);
+      multiScreenProvider.seekActiveScreen(Duration(seconds: value.round()));
+    }
 
     return Container(
       padding: const EdgeInsets.fromLTRB(6, 6, 6, 8),
@@ -357,10 +315,23 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
               child: Slider(
                 value: currentPosition,
                 max: maxDuration,
+                onChangeStart: (value) =>
+                    _seekPreviews[index] = (player: player, channel: channel, value: value),
                 onChanged: (value) {
-                  multiScreenProvider.setActiveScreen(index);
-                  multiScreenProvider
-                      .seekActiveScreen(Duration(seconds: value.toInt()));
+                  final drag = _seekPreviews[index];
+                  if (drag != null) {
+                    setState(() => _seekPreviews[index] = (
+                      player: drag.player, channel: drag.channel, value: value,
+                    ));
+                  } else {
+                    seek(value);
+                  }
+                },
+                onChangeEnd: (value) {
+                  final drag = _seekPreviews[index];
+                  setState(() => _seekPreviews.remove(index));
+                  if (drag != null && identical(player, drag.player) &&
+                      identical(channel, drag.channel)) seek(value);
                 },
               ),
             ),
@@ -479,6 +450,7 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
     final isActive = multiScreenProvider.activeScreenIndex == index;
     final settingsProvider = context.watch<SettingsProvider>();
     final isMiniMode = WindowsPipChannel.isInPipMode;
+    final controller = screen.videoController;
 
     return Expanded(
       child: MouseRegion(
@@ -528,9 +500,10 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
             ),
             child: Stack(
               children: [
-                if (screen.channel != null && screen.videoController != null)
+                if (screen.channel != null && controller != null)
                   Video(
-                    controller: screen.videoController!,
+                    key: ObjectKey(controller),
+                    controller: controller,
                     fill: Colors.black,
                     controls: NoVideoControls,
                   )
@@ -606,12 +579,23 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
                     ),
                   ),
 
-                if (screen.error != null)
+                if (screen.error case final String error)
                   Center(
-                    child: Icon(
-                      Icons.error_outline,
-                      color: Colors.red,
-                      size: isMiniMode ? 16 : 32,
+                    child: Tooltip(
+                      message: error,
+                      child: isMiniMode
+                          ? const Icon(Icons.error_outline, color: Colors.red, size: 16)
+                          : FilledButton.tonalIcon(
+                              onPressed: () {
+                                final channel = screen.channel;
+                                if (channel != null) {
+                                  multiScreenProvider.playChannelOnScreen(
+                                    index, channel, skipHistory: true);
+                                }
+                              },
+                              icon: const Icon(Icons.refresh),
+                              label: Text(AppStrings.of(context)?.retry ?? 'Retry'),
+                            ),
                     ),
                   ),
               ],
@@ -1007,8 +991,8 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (settings.showClock)
-            StreamBuilder(
-              stream: Stream.periodic(const Duration(seconds: 1)),
+            StreamBuilder<int>(
+              stream: _clock,
               builder: (context, snapshot) {
                 return _buildInfoChip(_getCurrentTime(), Colors.blue);
               },

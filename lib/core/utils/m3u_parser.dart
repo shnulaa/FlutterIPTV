@@ -20,14 +20,8 @@ class M3UParser {
   static const String _extInf = '#EXTINF:';
   static const String _extGrp = '#EXTGRP:';
 
-  /// Parse result containing channels and metadata
-  static M3UParseResult? _lastParseResult;
-
-  /// Get the last parse result (for accessing EPG URL)
-  static M3UParseResult? get lastParseResult => _lastParseResult;
-
   /// Parse M3U content from a URL
-  static Future<List<Channel>> parseFromUrl(String url, int playlistId, {String? mergeRule}) async {
+  static Future<M3UParseResult> parseFromUrl(String url, int playlistId, {String? mergeRule}) async {
     try {
       ServiceLocator.log.d('DEBUG: 开始从URL获取播放列表内容: $url');
 
@@ -59,17 +53,13 @@ class M3UParser {
             _parseInIsolate, _ParseParams(response.data.toString(), playlistId, mergeRule));
       } else {
         // Parse directly in main thread for small files
-        final channels = parse(response.data.toString(), playlistId, mergeRule: mergeRule);
-        result = _lastParseResult ?? M3UParseResult(channels: channels, epgUrl: null);
+        result = parseWithMetadata(response.data.toString(), playlistId, mergeRule: mergeRule);
       }
-
-      // 保存解析结果（包括 EPG URL）到主线程的静态变量
-      _lastParseResult = result;
 
       ServiceLocator.log.d(
           'DEBUG: URL解析完成，共解析出 ${result.channels.length} 个频道，EPG URL: ${result.epgUrl ?? "(未配置)"}');
 
-      return result.channels;
+      return result;
     } catch (e) {
       ServiceLocator.log.d('DEBUG: 从URL获取播放列表时出错: $e');
 
@@ -93,7 +83,7 @@ class M3UParser {
   }
 
   /// Parse M3U content from a local file
-  static Future<List<Channel>> parseFromFile(
+  static Future<M3UParseResult> parseFromFile(
       String filePath, int playlistId, {String? mergeRule}) async {
     try {
       ServiceLocator.log.d('DEBUG: 开始从本地文件读取播放列表: $filePath');
@@ -117,17 +107,13 @@ class M3UParser {
         result = await compute(_parseInIsolate, _ParseParams(content, playlistId, mergeRule));
       } else {
         // Parse directly in main thread for small files
-        final channels = parse(content, playlistId, mergeRule: mergeRule);
-        result = _lastParseResult ?? M3UParseResult(channels: channels, epgUrl: null);
+        result = parseWithMetadata(content, playlistId, mergeRule: mergeRule);
       }
-
-      // 保存解析结果（包括 EPG URL）到主线程的静态变量
-      _lastParseResult = result;
 
       ServiceLocator.log.d(
           'DEBUG: 本地文件解析完成，共解析出 ${result.channels.length} 个频道，EPG URL: ${result.epgUrl ?? "(未配置)"}');
 
-      return result.channels;
+      return result;
     } catch (e) {
       ServiceLocator.log.d('DEBUG: 读取本地播放列表文件时出错: $e');
       throw Exception('Error reading playlist file: $e');
@@ -137,16 +123,15 @@ class M3UParser {
   /// Isolate 中执行的解析函数（必须是顶层函数或静态函数）
   /// 返回完整的解析结果，包括频道列表和 EPG URL
   static M3UParseResult _parseInIsolate(_ParseParams params) {
-    final channels = parse(params.content, params.playlistId, mergeRule: params.mergeRule);
-    // parse 方法会设置 _lastParseResult，但那是在 isolate 中
-    // 我们需要返回结果到主线程
-    // 注意：_lastParseResult 在 isolate 中被设置，但我们需要返回它
-    return _lastParseResult ?? M3UParseResult(channels: channels, epgUrl: null);
+    return parseWithMetadata(params.content, params.playlistId, mergeRule: params.mergeRule);
   }
 
   /// Parse M3U content string
   /// Merges channels with same tvg-name/epgId into single channel with multiple sources
-  static List<Channel> parse(String content, int playlistId, {String? mergeRule}) {
+  static List<Channel> parse(String content, int playlistId, {String? mergeRule}) =>
+      parseWithMetadata(content, playlistId, mergeRule: mergeRule).channels;
+
+  static M3UParseResult parseWithMetadata(String content, int playlistId, {String? mergeRule}) {
     // 注意：此方法可能在 isolate 中运行，不能使用 ServiceLocator.log
     // 但我们可以使用 print 来调试（会输出到控制台）
     print('M3U Parser: 开始解析，播放列表ID: $playlistId, 合并规则: ${mergeRule ?? "name_group"}');
@@ -159,7 +144,7 @@ class M3UParser {
 
     if (lines.isEmpty) {
       print('M3U Parser: 内容为空，返回空频道列表');
-      return rawChannels;
+      return M3UParseResult(channels: rawChannels);
     }
 
     // Check for valid M3U header and extract EPG URL from first few lines
@@ -259,11 +244,7 @@ class M3UParser {
     print(
         'M3U Parser: 合并后频道数: ${mergedChannels.length} (原始: ${rawChannels.length})');
 
-    // Save parse result with EPG URL
-    _lastParseResult = M3UParseResult(channels: mergedChannels, epgUrl: epgUrl);
-    print('M3U Parser: 保存解析结果 - EPG URL: ${epgUrl ?? "(未配置)"}');
-
-    return mergedChannels;
+    return M3UParseResult(channels: mergedChannels, epgUrl: epgUrl);
   }
 
   /// Merge channels with same name AND group into single channel with multiple sources

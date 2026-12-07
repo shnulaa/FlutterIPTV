@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
+import '../i18n/app_strings.dart';
 import '../theme/app_theme.dart';
 import '../platform/windows_pip_channel.dart';
 
@@ -25,6 +26,7 @@ class WindowTitleBar extends StatefulWidget {
 
 class _WindowTitleBarState extends State<WindowTitleBar> {
   bool _isVisible = false;
+  bool _hasTitleFocus = false;
   Timer? _hideTimer;
 
   // 触发区域高度（鼠标进入此区域显示标题栏）
@@ -63,6 +65,7 @@ class _WindowTitleBarState extends State<WindowTitleBar> {
 
   void _startHideTimer() {
     _hideTimer?.cancel();
+    if (_hasTitleFocus) return;
     _hideTimer = Timer(_hideDelay, () {
       if (mounted) {
         setState(() => _isVisible = false);
@@ -84,6 +87,7 @@ class _WindowTitleBarState extends State<WindowTitleBar> {
     if (WindowsPipChannel.isInPipMode) {
       return const SizedBox.shrink();
     }
+    final strings = AppStrings.of(context);
 
     return Stack(
       children: [
@@ -110,89 +114,108 @@ class _WindowTitleBarState extends State<WindowTitleBar> {
           child: MouseRegion(
             onEnter: (_) => _cancelHideTimer(),
             onExit: (_) => _startHideTimer(),
-            child: GestureDetector(
-              onPanStart: (_) => windowManager.startDragging(),
-              onDoubleTap: () async {
-                if (await windowManager.isMaximized()) {
-                  await windowManager.unmaximize();
+            child: Focus(
+              canRequestFocus: false,
+              onFocusChange: (focused) {
+                _hasTitleFocus = focused;
+                if (focused) {
+                  _showTitleBar();
                 } else {
-                  await windowManager.maximize();
+                  _startHideTimer();
                 }
               },
-              child: Container(
-                height: _barHeight,
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: Theme.of(context).brightness == Brightness.dark
-                        ? [
-                            AppTheme.getBackgroundColor(context),
-                            AppTheme.getPrimaryColor(context).withOpacity(0.15),
-                            AppTheme.getBackgroundColor(context),
-                          ]
-                        : [
-                            AppTheme.getBackgroundColor(context),
-                            AppTheme.getBackgroundColor(context).withOpacity(0.9),
-                            AppTheme.getPrimaryColor(context).withOpacity(0.08),
-                          ],
-                  ),
-                  border: Border(
-                    bottom: BorderSide(
-                      color: AppTheme.getPrimaryColor(context)
-                          .withValues(alpha: 0.28),
+              child: GestureDetector(
+                onPanStart: (_) => windowManager.startDragging(),
+                onDoubleTap: () async {
+                  if (await windowManager.isMaximized()) {
+                    await windowManager.unmaximize();
+                  } else {
+                    await windowManager.maximize();
+                  }
+                },
+                child: Container(
+                  height: _barHeight,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: Theme.of(context).brightness == Brightness.dark
+                          ? [
+                              AppTheme.getBackgroundColor(context),
+                              AppTheme.getPrimaryColor(context)
+                                  .withOpacity(0.15),
+                              AppTheme.getBackgroundColor(context),
+                            ]
+                          : [
+                              AppTheme.getBackgroundColor(context),
+                              AppTheme.getBackgroundColor(context)
+                                  .withOpacity(0.9),
+                              AppTheme.getPrimaryColor(context)
+                                  .withOpacity(0.08),
+                            ],
                     ),
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.3),
-                      blurRadius: 4,
-                      offset: const Offset(0, 2),
+                    border: Border(
+                      bottom: BorderSide(
+                        color: AppTheme.getPrimaryColor(context)
+                            .withValues(alpha: 0.28),
+                      ),
                     ),
-                  ],
-                ),
-                child: Row(
-                  children: [
-                    const SizedBox(width: 12),
-                    // App icon
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(4),
-                      child: Image.asset(
-                        'assets/icons/app_icon.png',
-                        width: 18,
-                        height: 18,
-                        errorBuilder: (_, __, ___) => Icon(
-                          Icons.live_tv,
-                          size: 18,
-                          color: AppTheme.getPrimaryColor(context),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withOpacity(0.3),
+                        blurRadius: 4,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    children: [
+                      const SizedBox(width: 12),
+                      // App icon
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: Image.asset(
+                          'assets/icons/app_icon.png',
+                          width: 18,
+                          height: 18,
+                          errorBuilder: (_, __, ___) => Icon(
+                            Icons.live_tv,
+                            size: 18,
+                            color: AppTheme.getPrimaryColor(context),
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    // Title
-                    Text(
-                      widget.title,
-                      style: TextStyle(
-                        color: AppTheme.getTextSecondary(context),
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                        decoration: TextDecoration.none,
+                      const SizedBox(width: 8),
+                      // Title
+                      Expanded(
+                        child: Text(
+                          widget.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: AppTheme.getTextSecondary(context),
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            decoration: TextDecoration.none,
+                          ),
+                        ),
                       ),
-                    ),
-                    // Draggable area
-                    const Expanded(child: SizedBox()),
-                    // Window buttons
-                    _WindowButton(
-                      icon: Icons.remove,
-                      onPressed: () => windowManager.minimize(),
-                    ),
-                    _MaximizeButton(),
-                    _WindowButton(
-                      icon: Icons.close,
-                      hoverColor: Colors.red,
-                      onPressed: () => windowManager.close(),
-                    ),
-                  ],
+                      // Window buttons
+                      _WindowButton(
+                        icon: Icons.remove,
+                        tooltip: strings?.minimizeWindow ?? 'Minimize window',
+                        onPressed: () => windowManager.minimize(),
+                      ),
+                      _MaximizeButton(),
+                      _WindowButton(
+                        icon: Icons.close,
+                        tooltip: MaterialLocalizations.of(context)
+                            .closeButtonTooltip,
+                        hoverColor: Colors.red,
+                        onPressed: () => windowManager.close(),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -203,40 +226,35 @@ class _WindowTitleBarState extends State<WindowTitleBar> {
   }
 }
 
-class _WindowButton extends StatefulWidget {
+class _WindowButton extends StatelessWidget {
   final IconData icon;
+  final String tooltip;
   final VoidCallback onPressed;
   final Color? hoverColor;
 
   const _WindowButton({
     required this.icon,
+    required this.tooltip,
     required this.onPressed,
     this.hoverColor,
   });
 
   @override
-  State<_WindowButton> createState() => _WindowButtonState();
-}
-
-class _WindowButtonState extends State<_WindowButton> {
-  bool _isHovered = false;
-
-  @override
   Widget build(BuildContext context) {
-    return MouseRegion(
-      onEnter: (_) => setState(() => _isHovered = true),
-      onExit: (_) => setState(() => _isHovered = false),
-      child: GestureDetector(
-        onTap: widget.onPressed,
-        child: Container(
-          width: 46,
-          height: 32,
-          color: _isHovered ? (widget.hoverColor ?? const Color(0x33FFFFFF)) : Colors.transparent,
-          child: Icon(
-            widget.icon,
-            size: 16,
-            color: _isHovered && widget.hoverColor != null ? Colors.white : AppTheme.getTextSecondary(context),
-          ),
+    return Material(
+      type: MaterialType.transparency,
+      child: IconButton(
+        tooltip: tooltip,
+        onPressed: onPressed,
+        icon: Icon(icon, size: 16),
+        style: IconButton.styleFrom(
+          fixedSize: const Size(46, 32),
+          minimumSize: Size.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          padding: EdgeInsets.zero,
+          shape: const RoundedRectangleBorder(),
+          foregroundColor: AppTheme.getTextSecondary(context),
+          overlayColor: hoverColor ?? Theme.of(context).colorScheme.primary,
         ),
       ),
     );
@@ -248,46 +266,60 @@ class _MaximizeButton extends StatefulWidget {
   State<_MaximizeButton> createState() => _MaximizeButtonState();
 }
 
-class _MaximizeButtonState extends State<_MaximizeButton> {
-  bool _isHovered = false;
+class _MaximizeButtonState extends State<_MaximizeButton> with WindowListener {
   bool _isMaximized = false;
+  int _stateVersion = 0;
 
   @override
   void initState() {
     super.initState();
-    _checkMaximized();
-  }
-
-  Future<void> _checkMaximized() async {
-    _isMaximized = await windowManager.isMaximized();
-    if (mounted) setState(() {});
+    windowManager.addListener(this);
+    _syncMaximized();
   }
 
   @override
+  void dispose() {
+    windowManager.removeListener(this);
+    super.dispose();
+  }
+
+  Future<void> _syncMaximized() async {
+    final version = _stateVersion;
+    final value = await windowManager.isMaximized();
+    if (mounted && version == _stateVersion) _showMaximized(value);
+  }
+
+  void _showMaximized(bool value) {
+    _stateVersion++;
+    if (mounted && _isMaximized != value) {
+      setState(() => _isMaximized = value);
+    }
+  }
+
+  @override
+  void onWindowMaximize() => _showMaximized(true);
+
+  @override
+  void onWindowUnmaximize() => _showMaximized(false);
+
+  @override
+  void onWindowRestore() => _syncMaximized();
+
+  @override
   Widget build(BuildContext context) {
-    return MouseRegion(
-      onEnter: (_) => setState(() => _isHovered = true),
-      onExit: (_) => setState(() => _isHovered = false),
-      child: GestureDetector(
-        onTap: () async {
-          if (_isMaximized) {
-            await windowManager.unmaximize();
-          } else {
-            await windowManager.maximize();
-          }
-          _checkMaximized();
-        },
-        child: Container(
-          width: 46,
-          height: 32,
-          color: _isHovered ? const Color(0x33FFFFFF) : Colors.transparent,
-          child: Icon(
-            _isMaximized ? Icons.filter_none : Icons.crop_square,
-            size: 14,
-            color: AppTheme.getTextSecondary(context),
-          ),
-        ),
-      ),
+    final strings = AppStrings.of(context);
+    return _WindowButton(
+      icon: _isMaximized ? Icons.filter_none : Icons.crop_square,
+      tooltip: _isMaximized
+          ? strings?.restoreWindow ?? 'Restore window'
+          : strings?.maximizeWindow ?? 'Maximize window',
+      onPressed: () async {
+        if (await windowManager.isMaximized()) {
+          await windowManager.unmaximize();
+        } else {
+          await windowManager.maximize();
+        }
+      },
     );
   }
 }

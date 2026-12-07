@@ -45,7 +45,7 @@ class AppRouter {
             channelId: args?['channelId'],
             channelName: args?['channelName'] ?? 'Unknown',
             channelLogo: args?['channelLogo'],
-            isMultiScreen: args?['isMultiScreen'] ?? false,
+            isMultiScreen: args?['isMultiScreen'],
           ),
           settings,
         );
