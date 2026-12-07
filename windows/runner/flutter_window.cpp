@@ -146,9 +146,10 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
-  if (message == WM_SYSCOMMAND && (wparam & 0xFFF0) == SC_CLOSE &&
-      playback_fullscreen_.enabled()) {
-    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+  if (message == WM_CLOSE ||
+      (message == WM_SYSCOMMAND && (wparam & 0xFFF0) == SC_CLOSE)) {
+    // Explicit Windows close actions own the native window's lifetime.
+    DestroyWindow(hwnd);
     return 0;
   }
 

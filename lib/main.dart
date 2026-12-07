@@ -17,7 +17,6 @@ import 'core/services/disclaimer_service.dart';
 import 'core/services/native_log_channel.dart';
 import 'core/platform/native_player_channel.dart';
 import 'core/platform/platform_detector.dart';
-import 'core/platform/windows_pip_channel.dart';
 import 'core/widgets/channel_logo_widget.dart';
 import 'core/screens/disclaimer_screen.dart';
 import 'core/screens/loading_screen.dart';
@@ -208,7 +207,7 @@ class _DlnaAwareApp extends StatefulWidget {
   State<_DlnaAwareApp> createState() => _DlnaAwareAppState();
 }
 
-class _DlnaAwareAppState extends State<_DlnaAwareApp> with WindowListener {
+class _DlnaAwareAppState extends State<_DlnaAwareApp> {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   String? _currentDlnaUrl; // 记录当前 DLNA 播放的 URL
 
@@ -229,10 +228,6 @@ class _DlnaAwareAppState extends State<_DlnaAwareApp> with WindowListener {
     // 检查免责声明状态
     _checkDisclaimerStatus();
 
-    // Windows 窗口关闭监听
-    if (Platform.isWindows) {
-      windowManager.addListener(this);
-    }
     // 立即触发 DlnaProvider 的创建（会自动启动 DLNA 服务）
     // 使用 addPostFrameCallback 确保 context 可用
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -318,9 +313,6 @@ class _DlnaAwareAppState extends State<_DlnaAwareApp> with WindowListener {
 
   @override
   void dispose() {
-    if (Platform.isWindows) {
-      windowManager.removeListener(this);
-    }
     _autoRefreshService.stop();
     super.dispose();
   }
@@ -484,19 +476,6 @@ class _DlnaAwareAppState extends State<_DlnaAwareApp> with WindowListener {
       ServiceLocator.log.d('自动刷新过程发生严重错误: $e', tag: 'AutoRefresh');
       // 即使出错，也不影响下次刷新（计时器已经重置）
     }
-  }
-
-  @override
-  void onWindowClose() async {
-    // 窗口关闭时停止 DLNA 服务
-    try {
-      final dlnaProvider = context.read<DlnaProvider>();
-      await dlnaProvider.setEnabled(false);
-      ServiceLocator.log.d('窗口关闭，服务已停止', tag: 'DLNA');
-    } catch (e) {
-      // 忽略错误
-    }
-    // WM_CLOSE also allows the native window to close if Dart cleanup stalls.
   }
 
   void _setupDlnaCallbacks() {
@@ -767,26 +746,8 @@ class _DlnaAwareAppState extends State<_DlnaAwareApp> with WindowListener {
                 textScaler: const TextScaler.linear(1.0),
               ),
               child: Platform.isWindows
-                  ? ListenableBuilder(
-                      listenable: Listenable.merge([
-                        WindowsPipChannel.pipModeNotifier,
-                        WindowsPipChannel.fullscreenNotifier,
-                      ]),
-                      child: child,
-                      builder: (context, content) => Stack(
-                        children: [
-                          Padding(
-                            padding: EdgeInsets.only(
-                              top: WindowsPipChannel.isFullscreen ||
-                                      WindowsPipChannel.isInPipMode
-                                  ? 0
-                                  : WindowTitleBar.height,
-                            ),
-                            child: content!,
-                          ),
-                          const WindowTitleBar(),
-                        ],
-                      ),
+                  ? Stack(
+                      children: [child!, const WindowTitleBar()],
                     )
                   : child!,
             );

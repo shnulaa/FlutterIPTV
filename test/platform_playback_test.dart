@@ -646,12 +646,14 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(230, 270));
     await tester.pumpWidget(const MaterialApp(
       home: Scaffold(
-          body: WindowTitleBar(
-              title: 'A very long Windows title for the player')),
+        body: WindowTitleBar(title: 'A very long Windows title for the player'),
+      ),
     ));
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Minimize window'), findsOneWidget);
+    Finder windowControl(String label) => find.byWidgetPredicate(
+        (widget) => widget is Semantics && widget.properties.label == label);
+    expect(windowControl('Minimize window'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     expect(actions, contains('minimize'));
@@ -663,10 +665,54 @@ void main() {
       (_) {},
     );
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Restore window'), findsOneWidget);
-    await tester.tap(find.byTooltip('Close'));
+    expect(windowControl('Restore window'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.close));
     await tester.pumpAndSettle();
     expect(actions, contains('closeWindow'));
+    expect(tester.takeException(), isNull);
+  }, skip: !Platform.isWindows);
+
+  testWidgets('Windows chrome clears hover colours and hides after mouse exit',
+      (tester) async {
+    const window = MethodChannel('window_manager');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(window, (_) async => false);
+    addTearDown(() => messenger.setMockMethodCallHandler(window, null));
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(useMaterial3: true),
+      builder: (context, navigator) =>
+          Stack(children: [navigator!, const WindowTitleBar()]),
+      home: const Scaffold(),
+    ));
+
+    final closeIcon = find.byIcon(Icons.close);
+    expect(tester.getRect(closeIcon).bottom, lessThanOrEqualTo(0));
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: const Offset(200, 80));
+    await mouse.moveTo(const Offset(200, 4));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(closeIcon).top, greaterThan(0));
+
+    for (final icon in [Icons.remove, Icons.crop_square, Icons.close]) {
+      final iconFinder = find.byIcon(icon);
+      final button =
+          find.ancestor(of: iconFinder, matching: find.byType(IconButton));
+      final background =
+          find.descendant(of: button, matching: find.byType(Material));
+      await mouse.moveTo(tester.getCenter(iconFinder));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Material>(background).color?.a, closeTo(0.18, 0.01));
+
+      await mouse.moveTo(const Offset(200, 80));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Material>(background).color, Colors.transparent);
+    }
+
+    await tester.pump(const Duration(milliseconds: 1500));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(closeIcon).bottom, lessThanOrEqualTo(0));
+    await mouse.removePointer();
     expect(tester.takeException(), isNull);
   }, skip: !Platform.isWindows);
 }
