@@ -1,23 +1,23 @@
 {
-  "version": "1.5.35",
-  "build": 195,
+  "version": "1.5.36",
+  "build": 196,
   "releaseDate": "2026-12-07",
   "assets": {
-    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.35/flutteriptv-Windows-x64-Setup.exe",
+    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.36/flutteriptv-Windows-x64-Setup.exe",
     "android_mobile": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.35/flutteriptv-Android-Mobile-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.35/flutteriptv-Android-Mobile-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.35/flutteriptv-Android-Mobile-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.36/flutteriptv-Android-Mobile-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.36/flutteriptv-Android-Mobile-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.36/flutteriptv-Android-Mobile-x86_64.apk"
     },
     "android_tv": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.35/flutteriptv-AndroidTV-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.35/flutteriptv-AndroidTV-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.35/flutteriptv-AndroidTV-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.36/flutteriptv-AndroidTV-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.36/flutteriptv-AndroidTV-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.36/flutteriptv-AndroidTV-x86_64.apk"
     }
   },
   "changelog": {
-    "zh": "- Windows 和 Android 手机：支持 10 套新皮肤，在同一个选择器里预览深色、明亮和自定义配色。\n- 播放界面：Windows 标题栏、迷你播放器和分屏控件跟随主题，改善播放设置和视频上方控件的对比度。\n- 播放稳定性：切台或退出后忽略旧播放请求，避免手机端重复打开视频流，按 ID 区分共用播放地址的频道，并取消空闲时的视频信息轮询。",
-    "en": "- Windows and Android mobile: Choose from 10 new skins and preview dark, light, and custom colors in the same picker.\n- Player interface: Apply the selected skin to the Windows title bar, mini player, and split-screen controls, and improve contrast in playback settings and controls over video.\n- Playback reliability: Ignore stale playback requests after switching channels or exiting, avoid duplicate stream opens on Android mobile, distinguish channels that share a stream URL, and remove idle video statistics polling."
+    "zh": "- Windows 窗口：全屏使用当前显示器，退出迷你模式时恢复窗口位置、置顶和任务栏状态。标题栏按钮支持键盘操作。\n- 单屏与分屏：重试当前频道和源，改善直播中断恢复和软解回退，实时保存分屏续播布局。分屏拖动进度条在松手后执行一次跳转。\n- 搜索、收藏与节目单：支持桌面直接输入搜索，优化频道索引和收藏排序，合并同一列表的并发刷新并隔离各列表的 EPG 数据。\n- 应用更新：区分检查失败和已是最新版本，取消时中止下载，清理超时或下载不完整的文件。",
+    "en": "- Windows windows: Use the current monitor for fullscreen, restore window position, on-top status, and taskbar visibility after mini mode, and make title-bar buttons keyboard accessible.\n- Single and split-screen playback: Retry the current channel and source, improve recovery for interrupted live streams and software decoding fallback, and save the split-screen layout as it changes. Split-screen seeking commits once on release.\n- Search, favorites, and program guides: Type directly into desktop search, improve channel lookups and favorite ordering, share concurrent refreshes for the same playlist, and keep EPG data separate by playlist.\n- Updates: Distinguish an update-check failure from an up-to-date app, cancel downloads on request, and remove incomplete files after a timeout or interrupted transfer."
   },
   "minVersion": "1.0.0"
 }
