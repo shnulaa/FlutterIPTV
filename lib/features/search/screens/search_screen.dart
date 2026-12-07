@@ -826,6 +826,7 @@ class _SearchScreenState extends State<SearchScreen> {
                             AppRouter.player,
                             arguments: {
                               'channelUrl': channel.url,
+                              'channelId': channel.id,
                               'channelName': channel.name,
                               'channelLogo': channel.logoUrl,
                             },

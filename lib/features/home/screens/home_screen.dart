@@ -25,7 +25,6 @@ import '../../playlist/widgets/add_playlist_dialog.dart';
 import '../../playlist/screens/playlist_list_screen.dart';
 import '../../favorites/providers/favorites_provider.dart';
 import '../../favorites/screens/favorites_screen.dart';
-import '../../player/providers/player_provider.dart';
 import '../../settings/providers/settings_provider.dart';
 import '../../settings/screens/settings_screen.dart';
 import '../../search/screens/search_screen.dart';
@@ -1559,6 +1558,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
             _refreshWatchHistory();
           },
         );
+        return;
       } else if (PlatformDetector.isDesktop) {
         // 桌面端分屏模式：在指定位置播放频道
         final multiScreenProvider = context.read<MultiScreenProvider>();
@@ -1575,25 +1575,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
           'channelName': '',
           'channelLogo': null,
         });
-      } else {
-        // 其他平台普通播放
-        context.read<PlayerProvider>().playChannel(channel);
-        Navigator.pushNamed(context, AppRouter.player, arguments: {
-          'channelUrl': channel.url,
-          'channelName': channel.name,
-          'channelLogo': channel.logoUrl,
-        });
+        return;
       }
-    } else {
-      // 普通模式：直接导航到播放器页面，不调用PlayerProvider.playChannel()
-      // 避免重复记录观看历史（PlayerScreen会记录）
-      Navigator.pushNamed(context, AppRouter.player, arguments: {
-        'channelUrl': channel.url,
-        'channelId': channel.id,
-        'channelName': channel.name,
-        'channelLogo': channel.logoUrl,
-      });
     }
+    if (!mounted) return;
+    Navigator.pushNamed(context, AppRouter.player, arguments: {
+      'channelUrl': channel.url,
+      'channelId': channel.id,
+      'channelName': channel.name,
+      'channelLogo': channel.logoUrl,
+    });
   }
 
   List<Channel> _getFavoriteChannels(ChannelProvider provider) {

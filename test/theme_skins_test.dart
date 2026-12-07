@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_iptv/core/i18n/app_strings.dart';
+import 'package:flutter_iptv/core/platform/platform_detector.dart';
 import 'package:flutter_iptv/core/services/service_locator.dart';
 import 'package:flutter_iptv/core/theme/app_theme.dart';
 import 'package:flutter_iptv/core/theme/color_scheme_manager.dart';
@@ -15,16 +16,17 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('new skins keep text and filled controls legible', () {
-    final dark = ColorSchemeManager.darkSchemes;
-    final light = ColorSchemeManager.lightSchemes;
+    const dark = ColorSchemeManager.darkSchemes;
+    const light = ColorSchemeManager.lightSchemes;
 
     expect(dark, hasLength(11));
     expect(light, hasLength(11));
     expect(
         {...dark.map((s) => s.id), ...light.map((s) => s.id)}, hasLength(22));
 
-    for (final skin
-        in [...dark, ...light].where((s) => s.surfaceColor != null)) {
+    final newSkins = [...dark, ...light].where((s) => s.surfaceColor != null);
+    expect(newSkins, hasLength(10));
+    for (final skin in newSkins) {
       final theme = dark.contains(skin)
           ? AppThemeDynamic.getDarkTheme(skin.id)
           : AppThemeDynamic.getLightTheme(skin.id);
@@ -62,10 +64,19 @@ void main() {
       AppThemeDynamic.getLightTheme('custom_ff006060').colorScheme.primary,
       const Color(0xFF006060),
     );
+    expect(
+      contrast(
+        Colors.white,
+        AppThemeDynamic.getLightTheme('custom_fff8bbd0')
+            .colorScheme
+            .primaryContainer,
+      ),
+      greaterThanOrEqualTo(4.5),
+    );
   });
 
   testWidgets(
-      'chooses a dark skin by remote and a light skin on a compact screen',
+      'chooses a dark skin by remote and switches to light from the compact picker',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     PackageInfo.setMockInitialValues(
@@ -79,7 +90,9 @@ void main() {
     final settings = SettingsProvider();
     addTearDown(settings.dispose);
     addTearDown(() => tester.binding.setSurfaceSize(null));
+    addTearDown(() => PlatformDetector.setTVMode(false));
 
+    PlatformDetector.setTVMode(true);
     await tester.binding.setSurfaceSize(const Size(1280, 720));
     await tester.pumpWidget(ChangeNotifierProvider.value(
       value: settings,
@@ -108,6 +121,7 @@ void main() {
     await tester.tap(find.text('Open picker'));
     await tester.pumpAndSettle();
     expect(find.text('Cinema'), findsOneWidget);
+    expect(find.byType(SegmentedButton<Brightness>), findsNothing);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
     await tester.pumpAndSettle();
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
@@ -117,10 +131,13 @@ void main() {
     expect(settings.darkColorScheme, 'cinema');
     expect(ServiceLocator.prefs.getString('dark_color_scheme'), 'cinema');
 
-    await settings.setThemeMode('light');
+    PlatformDetector.setTVMode(false);
     await tester.binding.setSurfaceSize(const Size(360, 640));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Open picker'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('mint')), findsNothing);
+    await tester.tap(find.text('Light'));
     await tester.pumpAndSettle();
     final mint = find.byKey(const ValueKey('mint'));
     await tester.ensureVisible(mint);
@@ -128,6 +145,31 @@ void main() {
     await tester.tap(mint);
     await tester.pumpAndSettle();
     expect(settings.lightColorScheme, 'mint');
+    expect(settings.darkColorScheme, 'cinema');
+    expect(settings.themeMode, 'light');
+    expect(ServiceLocator.prefs.getString('light_color_scheme'), 'mint');
+    expect(ServiceLocator.prefs.getString('theme_mode'), 'light');
+    final theme = Theme.of(tester.element(find.text('Open picker')));
+    expect(theme.brightness, Brightness.light);
+    expect(theme.scaffoldBackgroundColor,
+        AppThemeDynamic.getLightTheme('mint').scaffoldBackgroundColor);
+
+    await tester.tap(find.text('Open picker'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Dark'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Custom Color Picker'));
+    await tester.pumpAndSettle();
+    final swatches = find.descendant(
+      of: find.byType(GridView),
+      matching: find.byType(InkWell),
+    );
+    await tester.tap(swatches.first);
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+    expect(ServiceLocator.prefs.getString('theme_mode'), 'dark');
+    expect(
+        ServiceLocator.prefs.getString('dark_color_scheme'), 'custom_fff8bbd0');
     expect(ServiceLocator.prefs.getString('light_color_scheme'), 'mint');
     expect(tester.takeException(), isNull);
   });

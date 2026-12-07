@@ -9,18 +9,20 @@ class ColorSchemeCard extends StatelessWidget {
   const ColorSchemeCard({
     super.key,
     required this.scheme,
+    required this.brightness,
     required this.isSelected,
     required this.onTap,
   });
 
   final ColorSchemeData scheme;
+  final Brightness brightness;
   final bool isSelected;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final isDark = brightness == Brightness.dark;
     final name = AppStrings.themeLabel(context, scheme.nameKey, scheme.id);
     final description =
         AppStrings.themeLabel(context, scheme.descriptionKey, '');
@@ -70,10 +72,8 @@ class ColorSchemeCard extends StatelessWidget {
                           : AppTheme.cardColorLight),
                   gradient: LinearGradient(
                     colors: [
-                      scheme.filledAccent(
-                          scheme.primaryColor, theme.brightness),
-                      scheme.filledAccent(
-                          scheme.secondaryColor, theme.brightness),
+                      scheme.filledAccent(scheme.primaryColor, brightness),
+                      scheme.filledAccent(scheme.secondaryColor, brightness),
                     ],
                   ),
                   accent: scheme.primaryColor,

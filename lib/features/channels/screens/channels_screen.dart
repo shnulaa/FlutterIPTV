@@ -1319,6 +1319,7 @@ class _ChannelsScreenState extends State<ChannelsScreen> with ThrottledStateMixi
                                     AppRouter.player,
                                     arguments: {
                                       'channelUrl': channel.url,
+                                      'channelId': channel.id,
                                       'channelName': channel.name,
                                       'channelLogo': channel.logoUrl,
                                     },

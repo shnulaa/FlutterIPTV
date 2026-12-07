@@ -129,7 +129,17 @@ class AppTheme {
   static Color getSecondaryColor(BuildContext context) {
     return Theme.of(context).colorScheme.secondary;
   }
-  
+
+  /// The playback controls sit over video in both brightness modes.
+  static Color getPlaybackScrim(BuildContext context) =>
+      Color.alphaBlend(
+        getPrimaryColor(context).withValues(alpha: 0.22),
+        Colors.black,
+      );
+
+  static Color getPlaybackAccent(BuildContext context) =>
+      Color.lerp(getPrimaryColor(context), Colors.white, 0.46)!;
+
   /// 获取当前主题的柔和渐变（动态）
   static LinearGradient getSoftGradient(BuildContext context) {
     final theme = Theme.of(context);
@@ -874,6 +884,9 @@ extension AppThemeDynamic on AppTheme {
     final surface = scheme.surfaceColor ?? AppTheme.surfaceColorLight;
     final card = scheme.cardColor ?? AppTheme.cardColorLight;
     final muted = scheme.mutedTextColor ?? AppTheme.textMutedLight;
+    final primaryFill = scheme.filledAccent(scheme.primaryColor, Brightness.light);
+    final secondaryFill =
+        scheme.filledAccent(scheme.secondaryColor, Brightness.light);
     
     return ThemeData(
       useMaterial3: true,
@@ -891,6 +904,10 @@ extension AppThemeDynamic on AppTheme {
       colorScheme: ColorScheme.light(
         primary: scheme.primaryColor,
         secondary: scheme.secondaryColor,
+        primaryContainer: primaryFill,
+        secondaryContainer: secondaryFill,
+        onPrimaryContainer: Colors.white,
+        onSecondaryContainer: Colors.white,
         surface: surface,
         onSurfaceVariant: muted,
         error: AppTheme.errorColor,

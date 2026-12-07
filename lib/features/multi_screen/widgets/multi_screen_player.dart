@@ -253,6 +253,7 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
   }
 
   Widget _buildTopControls(BuildContext context) {
+    final scrim = AppTheme.getPlaybackScrim(context);
     return Container(
       // 调整顶部间距为 30，使按钮向上移动，减少与右上角信息窗口的距离并齐平
       padding: const EdgeInsets.fromLTRB(16, 30, 16, 8),
@@ -261,7 +262,7 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: [
-            Colors.black.withOpacity(0.7),
+            scrim.withValues(alpha: 0.84),
             Colors.transparent,
           ],
         ),
@@ -325,6 +326,7 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
     final maxDuration = durationSeconds > 0 ? durationSeconds.toDouble() : 1.0;
     final currentPosition =
         screen.position.inSeconds.toDouble().clamp(0.0, maxDuration).toDouble();
+    final scrim = AppTheme.getPlaybackScrim(context);
 
     return Container(
       padding: const EdgeInsets.fromLTRB(6, 6, 6, 8),
@@ -333,8 +335,8 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
           begin: Alignment.bottomCenter,
           end: Alignment.topCenter,
           colors: [
-            Colors.black.withOpacity(0.8),
-            Colors.black.withOpacity(0.3),
+            scrim.withValues(alpha: 0.94),
+            scrim.withValues(alpha: 0.42),
             Colors.transparent,
           ],
         ),
@@ -348,7 +350,7 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
                 trackHeight: 2.5,
                 thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
                 overlayShape: const RoundSliderOverlayShape(overlayRadius: 10),
-                activeTrackColor: AppTheme.getPrimaryColor(context),
+                activeTrackColor: AppTheme.getPlaybackAccent(context),
                 inactiveTrackColor: const Color(0x33FFFFFF),
                 thumbColor: Colors.white,
               ),
@@ -519,7 +521,7 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
             decoration: BoxDecoration(
               border: Border.all(
                 color: isActive
-                    ? AppTheme.getPrimaryColor(context)
+                    ? AppTheme.getPlaybackAccent(context)
                     : Colors.grey.withOpacity(0.3),
                 width: isActive ? (isMiniMode ? 2 : 3) : 1,
               ),
@@ -546,8 +548,9 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
                           horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(
                         color: isActive
-                            ? AppTheme.getPrimaryColor(context)
-                            : Colors.black54,
+                            ? Theme.of(context).colorScheme.primaryContainer
+                            : AppTheme.getPlaybackScrim(context)
+                                .withValues(alpha: 0.72),
                         borderRadius: BorderRadius.circular(4),
                       ),
                       child: Text(
@@ -1069,7 +1072,10 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
         gradient: LinearGradient(
           begin: Alignment.bottomCenter,
           end: Alignment.topCenter,
-          colors: [Colors.black.withOpacity(0.8), Colors.transparent],
+          colors: [
+            AppTheme.getPlaybackScrim(context).withValues(alpha: 0.9),
+            Colors.transparent,
+          ],
         ),
       ),
       child: Align(
@@ -1097,14 +1103,14 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
                 Row(
                   children: [
                     Icon(Icons.play_circle_filled,
-                        color: AppTheme.getPrimaryColor(context), size: 10),
+                        color: AppTheme.getPlaybackAccent(context), size: 10),
                     const SizedBox(width: 4),
                     Expanded(
                       child: AutoScrollText(
                         key: ValueKey('pg_${currentProgram.title}'),
                         text: currentProgram.title,
                         style: TextStyle(
-                            color: AppTheme.getPrimaryColor(context),
+                            color: AppTheme.getPlaybackAccent(context),
                             fontSize: 10),
                         scrollSpeed: 30.0,
                         scrollDelay: const Duration(milliseconds: 1000),

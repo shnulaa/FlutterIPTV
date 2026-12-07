@@ -3,21 +3,38 @@ import 'package:provider/provider.dart';
 
 import '../../features/settings/providers/settings_provider.dart';
 import '../i18n/app_strings.dart';
+import '../platform/platform_detector.dart';
 import '../theme/app_theme.dart';
 import '../theme/color_scheme_data.dart';
 import '../theme/color_scheme_manager.dart';
 import 'color_scheme_card.dart';
 import 'custom_color_picker_dialog.dart';
 
-class ColorSchemeDialog extends StatelessWidget {
+class ColorSchemeDialog extends StatefulWidget {
   const ColorSchemeDialog({super.key});
+
+  @override
+  State<ColorSchemeDialog> createState() => _ColorSchemeDialogState();
+}
+
+class _ColorSchemeDialogState extends State<ColorSchemeDialog> {
+  Brightness? _browsingBrightness;
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final settings = context.watch<SettingsProvider>();
     final strings = AppStrings.of(context);
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final canBrowseBoth = !PlatformDetector.isTV;
+    final brightness = _browsingBrightness ?? theme.brightness;
+    final isDark = brightness == Brightness.dark;
     final schemes = isDark
         ? ColorSchemeManager.darkSchemes
         : ColorSchemeManager.lightSchemes;
@@ -30,7 +47,9 @@ class ColorSchemeDialog extends StatelessWidget {
       insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
       constraints: BoxConstraints(
         maxWidth: 920,
-        maxHeight: MediaQuery.sizeOf(context).width >= 760 ? 580 : 640,
+        maxHeight: MediaQuery.sizeOf(context).width >= 760 && !canBrowseBoth
+            ? 580
+            : 640,
       ),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       child: Padding(
@@ -50,6 +69,32 @@ class ColorSchemeDialog extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 8),
+            if (canBrowseBoth) ...[
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: SegmentedButton<Brightness>(
+                  segments: [
+                    ButtonSegment(
+                      value: Brightness.dark,
+                      icon: const Icon(Icons.dark_mode_outlined),
+                      label: Text(strings?.themeDark ?? 'Dark'),
+                    ),
+                    ButtonSegment(
+                      value: Brightness.light,
+                      icon: const Icon(Icons.light_mode_outlined),
+                      label: Text(strings?.themeLight ?? 'Light'),
+                    ),
+                  ],
+                  selected: {brightness},
+                  showSelectedIcon: false,
+                  onSelectionChanged: (selection) {
+                    if (_scroll.hasClients) _scroll.jumpTo(0);
+                    setState(() => _browsingBrightness = selection.single);
+                  },
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
             Expanded(
               child: LayoutBuilder(
                 builder: (context, constraints) {
@@ -58,8 +103,9 @@ class ColorSchemeDialog extends StatelessWidget {
                   final columns = width >= 680 ? 4 : (width >= 420 ? 3 : 2);
                   final cardWidth = (width - gap * (columns - 1)) / columns;
                   return Scrollbar(
+                    controller: _scroll,
                     child: SingleChildScrollView(
-                      primary: true,
+                      controller: _scroll,
                       padding: const EdgeInsets.symmetric(vertical: 4),
                       child: FocusTraversalGroup(
                         child: Wrap(
@@ -72,9 +118,10 @@ class ColorSchemeDialog extends StatelessWidget {
                                 child: ColorSchemeCard(
                                   key: ValueKey(scheme.id),
                                   scheme: scheme,
+                                  brightness: brightness,
                                   isSelected: scheme.id == activeId,
-                                  onTap: () =>
-                                      _apply(context, settings, scheme, isDark),
+                                  onTap: () => _apply(
+                                      context, settings, scheme, brightness),
                                 ),
                               ),
                           ],
@@ -88,10 +135,16 @@ class ColorSchemeDialog extends StatelessWidget {
             const SizedBox(height: 12),
             OutlinedButton.icon(
               autofocus: activeId.startsWith('custom_'),
-              onPressed: () => showDialog<void>(
-                context: context,
-                builder: (context) => const CustomColorPickerDialog(),
-              ),
+              onPressed: () async {
+                final applied = await showDialog<bool>(
+                  context: context,
+                  builder: (context) => CustomColorPickerDialog(
+                    brightness: brightness,
+                    switchMode: brightness != theme.brightness,
+                  ),
+                );
+                if (applied == true && context.mounted) Navigator.pop(context);
+              },
               icon: const Icon(Icons.palette_outlined),
               label: Text(strings?.customColorPicker ?? 'Custom Color Picker'),
             ),
@@ -105,17 +158,17 @@ class ColorSchemeDialog extends StatelessWidget {
     BuildContext context,
     SettingsProvider settings,
     ColorSchemeData scheme,
-    bool isDark,
+    Brightness brightness,
   ) {
     final strings = AppStrings.of(context);
     final name = AppStrings.themeLabel(context, scheme.nameKey, scheme.id);
     final messenger = ScaffoldMessenger.of(context);
 
-    if (isDark) {
-      settings.setDarkColorScheme(scheme.id);
-    } else {
-      settings.setLightColorScheme(scheme.id);
-    }
+    settings.setThemeSkin(
+      scheme.id,
+      brightness,
+      switchMode: brightness != Theme.of(context).brightness,
+    );
 
     Navigator.pop(context);
     messenger.showSnackBar(

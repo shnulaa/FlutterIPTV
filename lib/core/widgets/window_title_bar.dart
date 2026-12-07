@@ -137,6 +137,12 @@ class _WindowTitleBarState extends State<WindowTitleBar> {
                             AppTheme.getPrimaryColor(context).withOpacity(0.08),
                           ],
                   ),
+                  border: Border(
+                    bottom: BorderSide(
+                      color: AppTheme.getPrimaryColor(context)
+                          .withValues(alpha: 0.28),
+                    ),
+                  ),
                   boxShadow: [
                     BoxShadow(
                       color: Colors.black.withOpacity(0.3),
@@ -155,10 +161,10 @@ class _WindowTitleBarState extends State<WindowTitleBar> {
                         'assets/icons/app_icon.png',
                         width: 18,
                         height: 18,
-                        errorBuilder: (_, __, ___) => const Icon(
+                        errorBuilder: (_, __, ___) => Icon(
                           Icons.live_tv,
                           size: 18,
-                          color: AppTheme.primaryColor,
+                          color: AppTheme.getPrimaryColor(context),
                         ),
                       ),
                     ),

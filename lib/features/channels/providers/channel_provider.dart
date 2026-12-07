@@ -397,6 +397,14 @@ class ChannelProvider extends ChangeNotifier {
     }
   }
 
+  Channel? getChannelForPlayback({int? id, required String url}) {
+    if (id != null) return getChannelById(id);
+    for (final channel in _allChannels) {
+      if (channel.url == url) return channel;
+    }
+    return null;
+  }
+
   // Update favorite status for a channel
   void updateFavoriteStatus(int channelId, bool isFavorite) {
     final index = _allChannels.indexWhere((c) => c.id == channelId);

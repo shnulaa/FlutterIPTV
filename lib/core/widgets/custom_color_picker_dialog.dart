@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../theme/app_theme.dart';
 import '../i18n/app_strings.dart';
+import '../platform/platform_detector.dart';
 import '../../features/settings/providers/settings_provider.dart';
 import 'tv_focusable.dart';
 import '../services/service_locator.dart';
@@ -9,23 +10,31 @@ import '../services/service_locator.dart';
 /// 自定义颜色选择器对话框
 /// 允许用户通过调色板选择自定义主题颜色
 class CustomColorPickerDialog extends StatefulWidget {
-  const CustomColorPickerDialog({super.key});
+  const CustomColorPickerDialog({
+    super.key,
+    required this.brightness,
+    required this.switchMode,
+  });
+
+  final Brightness brightness;
+  final bool switchMode;
 
   @override
-  State<CustomColorPickerDialog> createState() => _CustomColorPickerDialogState();
+  State<CustomColorPickerDialog> createState() =>
+      _CustomColorPickerDialogState();
 }
 
 class _CustomColorPickerDialogState extends State<CustomColorPickerDialog> {
   Color _selectedColor = const Color(0xFFB39DDB); // 默认淡紫色
   final FocusNode _firstColorFocusNode = FocusNode();
-  
+
   @override
   void initState() {
     super.initState();
-    
+
     // 读取当前配色方案，如果是自定义颜色则初始化为该颜色
     _loadCurrentCustomColor();
-    
+
     // 延迟请求焦点，确保对话框完全构建后再设置焦点
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
@@ -33,17 +42,16 @@ class _CustomColorPickerDialogState extends State<CustomColorPickerDialog> {
       }
     });
   }
-  
+
   /// 加载当前自定义颜色（如果有）
   void _loadCurrentCustomColor() {
     final settings = context.read<SettingsProvider>();
-    
+
     // 根据当前主题模式获取配色方案ID
-    final isDarkMode = _isDarkMode(context, settings);
-    final currentSchemeId = isDarkMode 
-        ? settings.darkColorScheme 
-        : settings.lightColorScheme;
-    
+    final isDarkMode = widget.brightness == Brightness.dark;
+    final currentSchemeId =
+        isDarkMode ? settings.darkColorScheme : settings.lightColorScheme;
+
     // 检查是否为自定义颜色
     if (currentSchemeId.startsWith('custom_')) {
       try {
@@ -57,13 +65,13 @@ class _CustomColorPickerDialogState extends State<CustomColorPickerDialog> {
       }
     }
   }
-  
+
   @override
   void dispose() {
     _firstColorFocusNode.dispose();
     super.dispose();
   }
-  
+
   // 预设颜色调色板 - 淡雅柔和色系
   static const List<Color> _presetColors = [
     // 第一行：淡粉紫色系
@@ -73,7 +81,7 @@ class _CustomColorPickerDialogState extends State<CustomColorPickerDialog> {
     Color(0xFFCE93D8),
     Color(0xFFD1C4E9), // 淡薰衣草
     Color(0xFFB39DDB),
-    
+
     // 第二行：淡蓝色系
     Color(0xFFBBDEFB), // 淡蓝
     Color(0xFF90CAF9),
@@ -81,7 +89,7 @@ class _CustomColorPickerDialogState extends State<CustomColorPickerDialog> {
     Color(0xFF81D4FA),
     Color(0xFFB2EBF2), // 淡青
     Color(0xFF80DEEA),
-    
+
     // 第三行：淡绿色系
     Color(0xFFC8E6C9), // 淡绿
     Color(0xFFA5D6A7),
@@ -89,7 +97,7 @@ class _CustomColorPickerDialogState extends State<CustomColorPickerDialog> {
     Color(0xFF80CBC4),
     Color(0xFFDCEDC8), // 淡黄绿
     Color(0xFFC5E1A5),
-    
+
     // 第四行：淡黄橙色系
     Color(0xFFFFF9C4), // 淡黄
     Color(0xFFFFF59D),
@@ -97,7 +105,7 @@ class _CustomColorPickerDialogState extends State<CustomColorPickerDialog> {
     Color(0xFFFFE082),
     Color(0xFFFFE0B2), // 淡橙
     Color(0xFFFFCC80),
-    
+
     // 第五行：淡暖色系
     Color(0xFFFFCCBC), // 淡深橙
     Color(0xFFFFAB91),
@@ -105,7 +113,7 @@ class _CustomColorPickerDialogState extends State<CustomColorPickerDialog> {
     Color(0xFFEF9A9A),
     Color(0xFFF8BBD0), // 淡粉红
     Color(0xFFF48FB1),
-    
+
     // 第六行：淡灰色系
     Color(0xFFCFD8DC), // 淡蓝灰
     Color(0xFFB0BEC5),
@@ -118,7 +126,7 @@ class _CustomColorPickerDialogState extends State<CustomColorPickerDialog> {
   @override
   Widget build(BuildContext context) {
     final strings = AppStrings.of(context);
-    
+
     return PopScope(
       canPop: true,
       onPopInvoked: (didPop) {
@@ -156,8 +164,8 @@ class _CustomColorPickerDialogState extends State<CustomColorPickerDialog> {
                     builder: (context, isFocused, child) {
                       return Container(
                         decoration: BoxDecoration(
-                          color: isFocused 
-                              ? AppTheme.getFocusBackgroundColor(context) 
+                          color: isFocused
+                              ? AppTheme.getFocusBackgroundColor(context)
                               : Colors.transparent,
                           borderRadius: BorderRadius.circular(8),
                         ),
@@ -173,28 +181,28 @@ class _CustomColorPickerDialogState extends State<CustomColorPickerDialog> {
                 ],
               ),
               const SizedBox(height: 24),
-              
+
               // 当前选中颜色预览
               _buildColorPreview(),
               const SizedBox(height: 24),
-              
+
               // 颜色调色板
               Expanded(
                 child: _buildColorPalette(),
               ),
-              
-              const SizedBox(height: 16),
-              
-              // 提示文字
-              Center(
-                child: Text(
-                  '按 OK 应用颜色 · 按返回键取消',
-                  style: TextStyle(
-                    color: AppTheme.getTextMuted(context),
-                    fontSize: 12,
+
+              if (PlatformDetector.isTV) ...[
+                const SizedBox(height: 16),
+                Center(
+                  child: Text(
+                    '按 OK 应用颜色 · 按返回键取消',
+                    style: TextStyle(
+                      color: AppTheme.getTextMuted(context),
+                      fontSize: 12,
+                    ),
                   ),
                 ),
-              ),
+              ],
             ],
           ),
         ),
@@ -260,7 +268,7 @@ class _CustomColorPickerDialogState extends State<CustomColorPickerDialog> {
         itemBuilder: (context, index) {
           final color = _presetColors[index];
           final isSelected = color.value == _selectedColor.value;
-          
+
           return TVFocusable(
             focusNode: index == 0 ? _firstColorFocusNode : null,
             autofocus: index == 0,
@@ -277,19 +285,23 @@ class _CustomColorPickerDialogState extends State<CustomColorPickerDialog> {
               // 根据颜色亮度决定边框颜色
               final isLightColor = _isLightColor(color);
               final borderColor = isLightColor ? Colors.black : Colors.white;
-              
+
               return AnimatedContainer(
                 duration: const Duration(milliseconds: 200),
                 decoration: BoxDecoration(
                   color: color,
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(
-                    color: isSelected 
+                    color: isSelected
                         ? borderColor
                         : isFocused
                             ? borderColor.withOpacity(0.8)
                             : Colors.transparent,
-                    width: isSelected ? 3 : isFocused ? 2 : 1,
+                    width: isSelected
+                        ? 3
+                        : isFocused
+                            ? 2
+                            : 1,
                   ),
                   boxShadow: [
                     if (isFocused || isSelected)
@@ -332,7 +344,8 @@ class _CustomColorPickerDialogState extends State<CustomColorPickerDialog> {
 
   /// 判断颜色是否为浅色
   bool _isLightColor(Color color) {
-    final luminance = (0.299 * color.red + 0.587 * color.green + 0.114 * color.blue) / 255;
+    final luminance =
+        (0.299 * color.red + 0.587 * color.green + 0.114 * color.blue) / 255;
     return luminance > 0.7; // 阈值提高到0.7，更准确地判断浅色
   }
 
@@ -340,57 +353,28 @@ class _CustomColorPickerDialogState extends State<CustomColorPickerDialog> {
   void _applyColor(BuildContext context) {
     final settings = context.read<SettingsProvider>();
     final strings = AppStrings.of(context);
-    
+
     // 创建自定义配色方案ID
     final customSchemeId = 'custom_${_selectedColor.value.toRadixString(16)}';
-    
-    // 根据当前主题模式保存
-    final isDarkMode = _isDarkMode(context, settings);
-    if (isDarkMode) {
-      settings.setDarkColorScheme(customSchemeId);
-    } else {
-      settings.setLightColorScheme(customSchemeId);
-    }
-    
-    // 关闭自定义颜色选择器对话框
-    Navigator.pop(context);
-    
-    // 延迟一下再关闭配色方案对话框，确保第一个对话框已经关闭
-    Future.delayed(const Duration(milliseconds: 100), () {
-      if (context.mounted) {
-        // 关闭配色方案对话框
-        Navigator.pop(context);
-        
-        // 显示成功提示
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              strings?.customColorApplied ?? 'Custom color applied',
-            ),
-            backgroundColor: AppTheme.successColor,
-            duration: const Duration(seconds: 2),
-          ),
-        );
-      }
-    });
-  }
 
-  /// 判断当前是否为黑暗模式
-  bool _isDarkMode(BuildContext context, SettingsProvider settings) {
-    if (settings.themeMode == 'dark') {
-      return true;
-    } else if (settings.themeMode == 'light') {
-      return false;
-    } else {
-      final brightness = MediaQuery.of(context).platformBrightness;
-      return brightness == Brightness.dark;
-    }
+    settings.setThemeSkin(
+      customSchemeId,
+      widget.brightness,
+      switchMode: widget.switchMode,
+    );
+    final messenger = ScaffoldMessenger.of(context);
+    Navigator.pop(context, true);
+    messenger.showSnackBar(
+      SnackBar(
+          content: Text(strings?.customColorApplied ?? 'Custom color applied')),
+    );
   }
 
   /// 获取对比色（用于文字显示）
   Color _getContrastColor(Color color) {
     // 计算亮度
-    final luminance = (0.299 * color.red + 0.587 * color.green + 0.114 * color.blue) / 255;
+    final luminance =
+        (0.299 * color.red + 0.587 * color.green + 0.114 * color.blue) / 255;
     return luminance > 0.5 ? Colors.black : Colors.white;
   }
 }

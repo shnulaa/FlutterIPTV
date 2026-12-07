@@ -39,8 +39,13 @@ class ColorSchemeData {
 
   // Filled controls and gradients use white labels throughout the app.
   Color filledAccent(Color accent, Brightness brightness) {
-    if (surfaceColor == null || brightness == Brightness.light) return accent;
-    return Color.alphaBlend(const Color(0x80000000), accent);
+    final fill = surfaceColor != null && brightness == Brightness.dark
+        ? Color.alphaBlend(const Color(0x80000000), accent)
+        : accent;
+    const maxLuminanceForWhiteText = 1.05 / 4.5 - 0.05;
+    return fill.computeLuminance() <= maxLuminanceForWhiteText
+        ? fill
+        : Color.alphaBlend(const Color(0x90000000), fill);
   }
   
   /// 获取渐变色

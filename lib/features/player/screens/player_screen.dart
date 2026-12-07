@@ -531,22 +531,18 @@ class _PlayerScreenState extends State<PlayerScreen>
     final channelProvider = context.read<ChannelProvider>();
     final settingsProvider = context.read<SettingsProvider>();
 
-    try {
-      // ✅ 使用全部频道列表而不是分页显示的频道，确保能找到当前频道
-      final channel = channelProvider.allChannels.firstWhere(
-        (c) => c.url == widget.channelUrl,
-      );
-
-      // 保存上次播放的频道 ID
-      if (settingsProvider.rememberLastChannel && channel.id != null) {
-        settingsProvider.setLastChannelId(channel.id);
-      }
-
-      playerProvider.playChannel(channel);
-    } catch (_) {
-      // Fallback if channel object not found
+    final channel = channelProvider.getChannelForPlayback(
+      id: widget.channelId,
+      url: widget.channelUrl,
+    );
+    if (channel == null) {
       playerProvider.playUrl(widget.channelUrl, name: widget.channelName);
+      return;
     }
+    if (settingsProvider.rememberLastChannel && channel.id != null) {
+      settingsProvider.setLastChannelId(channel.id);
+    }
+    playerProvider.playChannel(channel);
   }
 
   void _startHideControlsTimer() {
@@ -1800,6 +1796,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
   // 杩蜂綘模式紡个嬬殑绠€鍖栨帶切?
   Widget _buildMiniControlsOverlay() {
+    final scrim = AppTheme.getPlaybackScrim(context);
     return GestureDetector(
       // 整个区域可拖动
       onPanStart: (_) => windowManager.startDragging(),
@@ -1811,7 +1808,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             colors: [
               Colors.transparent,
               Colors.transparent,
-              Colors.black.withOpacity(0.5),
+              scrim.withValues(alpha: 0.78),
             ],
             stops: const [0.0, 0.5, 1.0],
           ),
@@ -1891,8 +1888,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                         onTap: provider.togglePlayPause,
                         child: Container(
                           padding: const EdgeInsets.all(8),
-                          decoration: const BoxDecoration(
-                            gradient: AppTheme.lotusGradient,
+                          decoration: BoxDecoration(
+                            gradient: AppTheme.getGradient(context),
                             shape: BoxShape.circle,
                           ),
                           child: Icon(
@@ -1914,6 +1911,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   Widget _buildControlsOverlay() {
+    final scrim = AppTheme.getPlaybackScrim(context);
     return Stack(
       children: [
         // Top gradient mask
@@ -1923,16 +1921,16 @@ class _PlayerScreenState extends State<PlayerScreen>
           right: 0,
           height: 160,
           child: Container(
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [
-                  Color(0xCC000000), // 80% black
-                  Color(0x66000000), // 40% black
+                  scrim.withValues(alpha: 0.86),
+                  scrim.withValues(alpha: 0.42),
                   Colors.transparent,
                 ],
-                stops: [0.0, 0.5, 1.0],
+                stops: const [0.0, 0.5, 1.0],
               ),
             ),
           ),
@@ -1944,16 +1942,16 @@ class _PlayerScreenState extends State<PlayerScreen>
           right: 0,
           height: 200,
           child: Container(
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [
                   Colors.transparent,
-                  Color(0x80000000), // 50% black
-                  Color(0xE6000000), // 90% black
+                  scrim.withValues(alpha: 0.55),
+                  scrim.withValues(alpha: 0.94),
                 ],
-                stops: [0.0, 0.4, 1.0],
+                stops: const [0.0, 0.4, 1.0],
               ),
             ),
           ),
@@ -2457,10 +2455,10 @@ class _PlayerScreenState extends State<PlayerScreen>
                                 enabledThumbRadius: 5), // 减小滑块大小
                             overlayShape: const RoundSliderOverlayShape(
                                 overlayRadius: 10), // 减皬视︽懜鍖哄煙
-                            activeTrackColor: AppTheme.getPrimaryColor(context),
+                            activeTrackColor: AppTheme.getPlaybackAccent(context),
                             inactiveTrackColor: const Color(0x33FFFFFF),
                             thumbColor: Colors.white,
-                            overlayColor: AppTheme.getPrimaryColor(context)
+                            overlayColor: AppTheme.getPlaybackAccent(context)
                                 .withOpacity(0.3),
                           ),
                           child: Slider(
@@ -2876,7 +2874,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                 }
                 provider.setVolume(value);
               },
-              activeColor: AppTheme.getPrimaryColor(context),
+              activeColor: AppTheme.getPlaybackAccent(context),
               inactiveColor: const Color(0x33FFFFFF),
             ),
           ),
@@ -2941,6 +2939,7 @@ class _PlayerScreenState extends State<PlayerScreen>
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (context) {
+        final colors = Theme.of(context).colorScheme;
         return Consumer<PlayerProvider>(
           builder: (context, provider, _) {
             return Padding(
@@ -2952,8 +2951,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                   Text(
                     AppStrings.of(context)?.playbackSettings ??
                         'Playback Settings',
-                    style: const TextStyle(
-                      color: AppTheme.textPrimary,
+                    style: TextStyle(
+                      color: colors.onSurface,
                       fontSize: 20,
                       fontWeight: FontWeight.bold,
                     ),
@@ -2963,8 +2962,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                   // Playback Speed
                   Text(
                     AppStrings.of(context)?.playbackSpeed ?? 'Playback Speed',
-                    style: const TextStyle(
-                      color: AppTheme.textSecondary,
+                    style: TextStyle(
+                      color: colors.onSurfaceVariant,
                       fontSize: 14,
                     ),
                   ),
@@ -2977,12 +2976,12 @@ class _PlayerScreenState extends State<PlayerScreen>
                         label: Text('${speed}x'),
                         selected: isSelected,
                         onSelected: (_) => provider.setPlaybackSpeed(speed),
-                        selectedColor: AppTheme.getPrimaryColor(context),
-                        backgroundColor: AppTheme.cardColor,
+                        selectedColor: colors.primaryContainer,
+                        backgroundColor: AppTheme.getCardColor(context),
                         labelStyle: TextStyle(
                           color: isSelected
-                              ? Colors.white
-                              : AppTheme.textSecondary,
+                              ? colors.onPrimaryContainer
+                              : colors.onSurfaceVariant,
                         ),
                       );
                     }).toList(),
@@ -3001,6 +3000,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   Widget _buildCategoryPanel() {
     final channelProvider = context.read<ChannelProvider>();
     final groups = channelProvider.groups;
+    final scrim = AppTheme.getPlaybackScrim(context);
     return Positioned(
       left: 0,
       top: 0,
@@ -3010,16 +3010,16 @@ class _PlayerScreenState extends State<PlayerScreen>
           // 切嗙被切楄〃
           Container(
             width: 180,
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.centerLeft,
                 end: Alignment.centerRight,
                 colors: [
-                  Color(0xE6000000),
-                  Color(0x99000000),
+                  scrim.withValues(alpha: 0.94),
+                  scrim.withValues(alpha: 0.72),
                   Colors.transparent,
                 ],
-                stops: [0.0, 0.7, 1.0],
+                stops: const [0.0, 0.7, 1.0],
               ),
             ),
             child: SafeArea(
@@ -3110,19 +3110,20 @@ class _PlayerScreenState extends State<PlayerScreen>
     final playerProvider = context.read<PlayerProvider>();
     final channels = channelProvider.getChannelsByGroup(_selectedCategory!);
     final currentChannel = playerProvider.currentChannel;
+    final scrim = AppTheme.getPlaybackScrim(context);
 
     return Container(
       width: 220,
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.centerLeft,
           end: Alignment.centerRight,
           colors: [
-            Color(0xCC000000),
-            Color(0x66000000),
+            scrim.withValues(alpha: 0.92),
+            scrim.withValues(alpha: 0.68),
             Colors.transparent,
           ],
-          stops: [0.0, 0.7, 1.0],
+          stops: const [0.0, 0.7, 1.0],
         ),
       ),
       child: SafeArea(

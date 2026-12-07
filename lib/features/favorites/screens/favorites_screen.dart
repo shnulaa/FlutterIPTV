@@ -101,6 +101,7 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
       } else {
         Navigator.pushNamed(context, AppRouter.player, arguments: {
           'channelUrl': channel.url,
+          'channelId': channel.id,
           'channelName': channel.name,
           'channelLogo': channel.logoUrl,
         });

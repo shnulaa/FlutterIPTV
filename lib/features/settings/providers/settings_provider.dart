@@ -709,21 +709,27 @@ class SettingsProvider extends ChangeNotifier {
     return _lastPlayMode == 'multi' && _lastMultiScreenChannels.any((id) => id != null);
   }
   
-  /// 设置黑暗模式配色方案
-  Future<void> setDarkColorScheme(String scheme) async {
-    ServiceLocator.log.d('SettingsProvider: 设置黑暗配色方案 - $scheme');
-    _darkColorScheme = scheme;
-    await _saveSettings();
-    ServiceLocator.log.d('SettingsProvider: 配色方案已保存，通知监听者');
-    notifyListeners();
-  }
-  
-  /// 设置明亮模式配色方案
-  Future<void> setLightColorScheme(String scheme) async {
-    ServiceLocator.log.d('SettingsProvider: 设置明亮配色方案 - $scheme');
-    _lightColorScheme = scheme;
-    await _saveSettings();
-    ServiceLocator.log.d('SettingsProvider: 配色方案已保存，通知监听者');
+  Future<void> setThemeSkin(
+    String scheme,
+    Brightness brightness, {
+    bool switchMode = false,
+  }) async {
+    final dark = brightness == Brightness.dark;
+    if (dark) {
+      _darkColorScheme = scheme;
+    } else {
+      _lightColorScheme = scheme;
+    }
+    final prefs = ServiceLocator.prefs;
+    final saveSkin = prefs.setString(
+      dark ? _keyDarkColorScheme : _keyLightColorScheme,
+      scheme,
+    );
+    if (switchMode) {
+      _themeMode = dark ? 'dark' : 'light';
+      await prefs.setString(_keyThemeMode, _themeMode);
+    }
+    await saveSkin;
     notifyListeners();
   }
 
