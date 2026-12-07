@@ -75,7 +75,8 @@ class _PlayerScreenState extends State<PlayerScreen>
   // 手势控制相关变量
   double _gestureStartY = 0;
   double _initialVolume = 0;
-  double _initialBrightness = 0;
+  double? _initialBrightness;
+  int _gestureId = 0;
   bool _showGestureIndicator = false;
   double _gestureValue = 0;
 
@@ -91,9 +92,6 @@ class _PlayerScreenState extends State<PlayerScreen>
   DateTime? _lastFullScreenToggle; // 记录上次切换时间
   bool _mouseOver = false;
 
-  // 当前屏幕方向状态 (用于手机端横竖屏切换按钮)
-  DeviceOrientation? _currentOrientation;
-
   // 检查是否处于分屏模式（使用本地状态）
   bool _isMultiScreenMode() {
     return _localMultiScreenMode && PlatformDetector.isDesktop;
@@ -103,8 +101,15 @@ class _PlayerScreenState extends State<PlayerScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (PlatformDetector.isWindows) {
+      WindowsPipChannel.pipModeNotifier.addListener(_onMiniModeChanged);
+    }
     // 保持屏幕常亮
     _enableWakelock();
+    if (PlatformDetector.isMobile &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+      _startMobileWakelockTimer();
+    }
     // 延迟到 didChangeDependencies 之后再检查播放器
     // 因为需要先初始化 _localMultiScreenMode
   }
@@ -122,6 +127,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       try {
         // 添加短暂的延迟，确保 Flutter 引擎完全初始化
         await Future.delayed(const Duration(milliseconds: 100));
+        if (!mounted) return;
         await WakelockPlus.enable();
         final enabled = await WakelockPlus.enabled;
         ServiceLocator.log.d('PlayerScreen: WakelockPlus enabled: $enabled');
@@ -143,13 +149,6 @@ class _PlayerScreenState extends State<PlayerScreen>
       // 保存 settings 和 multi-screen provider 引用（用于 dispose 时保存状态）
       _settingsProvider = context.read<SettingsProvider>();
       _multiScreenProvider = context.read<MultiScreenProvider>();
-
-      // 初始化当前屏幕方向 (手机端)
-      if (PlatformDetector.isMobile) {
-        _currentOrientation = MediaQuery.of(context).orientation == Orientation.portrait
-            ? DeviceOrientation.portraitUp
-            : DeviceOrientation.landscapeLeft;
-      }
 
       // 检查是否是 DLNA 投屏模式
       bool isDlnaMode = false;
@@ -215,7 +214,21 @@ class _PlayerScreenState extends State<PlayerScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
-    ServiceLocator.log.d('PlayerScreen: AppLifecycleState changed to $state');
+    if (!PlatformDetector.isMobile) return;
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_enableWakelock());
+      _startMobileWakelockTimer();
+    } else {
+      _wakelockTimer?.cancel();
+      _wakelockTimer = null;
+    }
+  }
+
+  void _startMobileWakelockTimer() {
+    _wakelockTimer?.cancel();
+    _wakelockTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted) unawaited(_enableWakelock());
+    });
   }
 
   Future<void> _checkAndLaunchPlayer() async {
@@ -394,16 +407,6 @@ class _PlayerScreenState extends State<PlayerScreen>
 
     // Hide system UI for immersive experience
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-
-    // 手机端定期刷新 wakelock，防止某些设备上 wakelock 失效
-    if (PlatformDetector.isMobile) {
-      _wakelockTimer?.cancel();
-      _wakelockTimer = Timer.periodic(const Duration(seconds: 30), (_) async {
-        if (mounted) {
-          await _enableWakelock();
-        }
-      });
-    }
 
     // 不再使用持续监听，改为一次错误检查
   }
@@ -611,19 +614,9 @@ class _PlayerScreenState extends State<PlayerScreen>
     _categoryScrollController.dispose();
     _channelScrollController.dispose();
 
-    // 如果是 Windows mini 模式，退出 mini 模式
-    if (WindowsPipChannel.isInPipMode) {
-      WindowsPipChannel.exitPipMode();
-    }
-
-    // 如果是全屏模式，退出全屏 - 使用原生 API
-    if (_isFullScreen && PlatformDetector.isWindows) {
-      final success = WindowsFullscreenNative.exitFullScreen();
-      if (!success) {
-        ServiceLocator.log
-            .d('Native exitFullScreen failed in dispose, using window_manager');
-        unawaited(windowManager.setFullScreen(false));
-      }
+    if (PlatformDetector.isWindows) {
+      WindowsPipChannel.pipModeNotifier.removeListener(_onMiniModeChanged);
+      unawaited(_restoreWindowAfterPlayback());
     }
 
     // 保存分屏状态（Windows 平台）
@@ -699,6 +692,25 @@ class _PlayerScreenState extends State<PlayerScreen>
     super.dispose();
   }
 
+  Future<void> _restoreWindowAfterPlayback() async {
+    await WindowsPipChannel.exitPipMode(restoreFullscreen: false);
+    if (WindowsFullscreenNative.hasNativeFullscreen) {
+      WindowsFullscreenNative.exitFullScreen();
+    } else if (await windowManager.isFullScreen()) {
+      await windowManager.setFullScreen(false);
+    }
+  }
+
+  Future<void> _onMiniModeChanged() async {
+    final isMini = WindowsPipChannel.isInPipMode;
+    final isFullscreen = !isMini &&
+        (WindowsFullscreenNative.hasNativeFullscreen ||
+            await windowManager.isFullScreen());
+    if (!mounted || isMini != WindowsPipChannel.isInPipMode) return;
+    setState(() => _isFullScreen = isFullscreen);
+    if (!isMini) _playerFocusNode.requestFocus();
+  }
+
   /// 保存分屏状态（Windows 平台）
   void _saveMultiScreenState() {
     // 避免重复保存
@@ -759,7 +771,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (!PlatformDetector.isMobile) return;
     
     // 判断当前方向,切换到相反方向
-    final isPortrait = _currentOrientation == DeviceOrientation.portraitUp;
+    final isPortrait = MediaQuery.orientationOf(context) == Orientation.portrait;
     
     final newOrientation = isPortrait 
         ? DeviceOrientation.landscapeLeft 
@@ -767,11 +779,6 @@ class _PlayerScreenState extends State<PlayerScreen>
     
     // 应用新方向
     await SystemChrome.setPreferredOrientations([newOrientation]);
-    
-    // 更新状态
-    setState(() {
-      _currentOrientation = newOrientation;
-    });
     
     // 显示简短提示
     if (mounted) {
@@ -793,7 +800,7 @@ class _PlayerScreenState extends State<PlayerScreen>
     String tooltip;
 
     // 根据当前方向显示对应图标
-    if (_currentOrientation == DeviceOrientation.portraitUp) {
+    if (MediaQuery.orientationOf(context) == Orientation.portrait) {
       icon = Icons.screen_rotation_rounded;
       tooltip = '切换到横屏';
     } else {
@@ -825,23 +832,24 @@ class _PlayerScreenState extends State<PlayerScreen>
       _currentGestureType; // 'volume', 'brightness', 'channel', 'horizontal'
 
   void _onPanStart(DragStartDetails details) {
+    _gestureId++;
     _panStartPosition = details.globalPosition;
     _currentGestureType = null;
+    _initialBrightness = null;
 
     final playerProvider = _playerProvider ?? context.read<PlayerProvider>();
     _initialVolume = playerProvider.volume;
     _gestureStartY = details.globalPosition.dy;
-
-    // 异步获取当前亮度
-    _loadCurrentBrightness();
   }
 
-  Future<void> _loadCurrentBrightness() async {
+  Future<void> _loadCurrentBrightness(int gestureId) async {
+    double brightness;
     try {
-      _initialBrightness = await ScreenBrightness.instance.current;
+      brightness = await ScreenBrightness.instance.current;
     } catch (_) {
-      _initialBrightness = 0.5;
+      brightness = 0.5;
     }
+    if (mounted && gestureId == _gestureId) _initialBrightness = brightness;
   }
 
   void _onPanUpdate(DragUpdateDetails details) {
@@ -864,7 +872,7 @@ class _PlayerScreenState extends State<PlayerScreen>
             _gestureValue = _initialVolume;
           } else if (x > screenWidth * 0.65) {
             _currentGestureType = 'brightness';
-            _gestureValue = _initialBrightness;
+            unawaited(_loadCurrentBrightness(_gestureId));
           } else {
             _currentGestureType = 'channel';
           }
@@ -890,12 +898,14 @@ class _PlayerScreenState extends State<PlayerScreen>
         _gestureValue = newVolume;
       });
     } else if (_currentGestureType == 'brightness') {
+      final initialBrightness = _initialBrightness;
+      if (initialBrightness == null) return;
       final brightnessChange = (deltaY / (screenHeight * 0.5)) * 1.0;
       final newBrightness =
-          (_initialBrightness + brightnessChange).clamp(0.0, 1.0);
-      try {
-        ScreenBrightness.instance.setApplicationScreenBrightness(newBrightness);
-      } catch (_) {}
+          (initialBrightness + brightnessChange).clamp(0.0, 1.0);
+      unawaited(ScreenBrightness.instance
+          .setApplicationScreenBrightness(newBrightness)
+          .catchError((_) {}));
       setState(() {
         _showGestureIndicator = true;
         _gestureValue = newBrightness;
@@ -968,6 +978,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   }
 
   void _resetGestureState() {
+    _gestureId++;
     setState(() {
       _showGestureIndicator = false;
     });
@@ -1227,7 +1238,6 @@ class _PlayerScreenState extends State<PlayerScreen>
       // 沉浸模式下先退出迷你模式
       if (WindowsPipChannel.isInPipMode) {
         WindowsPipChannel.exitPipMode();
-        setState(() {});
         // 恢复焦点到播放器
         _playerFocusNode.requestFocus();
         return KeyEventResult.handled;
@@ -1373,6 +1383,7 @@ class _PlayerScreenState extends State<PlayerScreen>
               onPanStart: PlatformDetector.isMobile ? _onPanStart : null,
               onPanUpdate: PlatformDetector.isMobile ? _onPanUpdate : null,
               onPanEnd: PlatformDetector.isMobile ? _onPanEnd : null,
+               onPanCancel: PlatformDetector.isMobile ? _resetGestureState : null,
               child: Stack(
                 children: [
                   // 全屏背景，确保手势可以在整个屏幕响应
@@ -1778,12 +1789,7 @@ class _PlayerScreenState extends State<PlayerScreen>
 
     // 如果分屏有记住的频道，恢复播放
     if (multiScreenProvider.hasAnyChannel) {
-      multiScreenProvider.resumeAllScreens();
-      // 如果有当前频道，更新活动屏幕为当前频道（保留源索引）
-      if (currentChannel != null) {
-        final activeIndex = multiScreenProvider.activeScreenIndex;
-        multiScreenProvider.playChannelOnScreen(activeIndex, currentChannel);
-      }
+      multiScreenProvider.resumeAllScreens(activeChannel: currentChannel);
     } else if (currentChannel != null) {
       // 否则如果有当前频道，在默认位置播放
       final defaultPosition = settingsProvider.defaultScreenPosition;
@@ -1820,17 +1826,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                 children: [
                   // 恢复大小按钮
                   GestureDetector(
-                    onTap: () async {
-                      await WindowsPipChannel.exitPipMode();
-                      // 延迟同步全屏状态，等待窗口恢复完成
-                      if (PlatformDetector.isWindows) {
-                        await Future.delayed(const Duration(milliseconds: 300));
-                        _isFullScreen = await windowManager.isFullScreen();
-                      }
-                      setState(() {});
-                      // 恢复焦点到播放器
-                      _playerFocusNode.requestFocus();
-                    },
+                     onTap: WindowsPipChannel.exitPipMode,
                     child: Container(
                       padding: const EdgeInsets.all(4),
                       decoration: BoxDecoration(
@@ -1845,7 +1841,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                   // 全抽棴按挳
                   GestureDetector(
                     onTap: () {
-                      WindowsPipChannel.exitPipMode();
+                       WindowsPipChannel.exitPipMode(restoreFullscreen: false);
                       context.read<PlayerProvider>().stop();
                       Navigator.of(context).pop();
                     },
@@ -2249,15 +2245,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           children: [
             // PiP 切囨崲按挳
             TVFocusable(
-              onSelect: () async {
-                await WindowsPipChannel.togglePipMode();
-                // 延迟同步全屏状态，等待窗口状态稳定
-                if (PlatformDetector.isWindows) {
-                  await Future.delayed(const Duration(milliseconds: 300));
-                  _isFullScreen = await windowManager.isFullScreen();
-                }
-                setState(() {});
-              },
+              onSelect: WindowsPipChannel.togglePipMode,
               focusScale: 1.0,
               showFocusBorder: false,
               builder: (context, isFocused, child) {

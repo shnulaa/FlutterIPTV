@@ -45,11 +45,13 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
   @override
   void initState() {
     super.initState();
+    WindowsPipChannel.pipModeNotifier.addListener(_syncWindowFullscreenState);
     _syncWindowFullscreenState();
   }
 
   @override
   void dispose() {
+    WindowsPipChannel.pipModeNotifier.removeListener(_syncWindowFullscreenState);
     _hideControlsTimer?.cancel();
     super.dispose();
   }
@@ -57,7 +59,12 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
   Future<void> _syncWindowFullscreenState() async {
     if (!mounted) return;
     if (PlatformDetector.isWindows) {
-      setState(() => _isWindowFullscreen = WindowsFullscreenNative.isFullScreen());
+      final isMini = WindowsPipChannel.isInPipMode;
+      final fullscreen = !isMini &&
+          (WindowsFullscreenNative.hasNativeFullscreen ||
+              await windowManager.isFullScreen());
+      if (!mounted || isMini != WindowsPipChannel.isInPipMode) return;
+      setState(() => _isWindowFullscreen = fullscreen);
       return;
     }
     if (PlatformDetector.isDesktop) {
@@ -193,10 +200,7 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         GestureDetector(
-                          onTap: () async {
-                            await WindowsPipChannel.exitPipMode();
-                            setState(() {});
-                          },
+                          onTap: WindowsPipChannel.exitPipMode,
                           child: Container(
                             padding: const EdgeInsets.all(4),
                             decoration: BoxDecoration(
@@ -210,7 +214,7 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
                         const SizedBox(width: 4),
                         GestureDetector(
                           onTap: () {
-                            WindowsPipChannel.exitPipMode();
+                            WindowsPipChannel.exitPipMode(restoreFullscreen: false);
                             widget.onBack?.call();
                           },
                           child: Container(
@@ -275,10 +279,7 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
             IconButton(
               icon:
                   const Icon(Icons.picture_in_picture_alt, color: Colors.white),
-              onPressed: () async {
-                await WindowsPipChannel.enterPipMode();
-                setState(() {});
-              },
+              onPressed: WindowsPipChannel.enterPipMode,
               tooltip: AppStrings.of(context)?.miniMode ?? 'Mini Mode',
             ),
             if (PlatformDetector.isWindows)

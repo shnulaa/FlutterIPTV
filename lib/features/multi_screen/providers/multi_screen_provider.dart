@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
@@ -20,6 +21,9 @@ class ScreenPlayerState {
   bool softwareFallbackAttempted = false;
   Duration position = Duration.zero;
   Duration duration = Duration.zero;
+  int _playRequest = 0;
+  int? _openingRequest;
+  int? _recoveringRequest;
   
   // 视频信息
   int videoWidth = 0;
@@ -30,20 +34,33 @@ class ScreenPlayerState {
   
   ScreenPlayerState();
   
-  Future<void> dispose() async {
-    // 先停止播放，再释放资源
-    if (player != null) {
-      await player!.stop();
-      await player!.dispose();
-    }
+  Future<void> dispose({bool keepChannel = false}) async {
+    _playRequest++;
+    _openingRequest = null;
+    final oldPlayer = player;
     player = null;
     videoController = null;
-    channel = null;
+    if (!keepChannel) channel = null;
     isPlaying = false;
+    isLoading = false;
+    if (oldPlayer == null) return;
+    try {
+      await oldPlayer.dispose();
+    } catch (error) {
+      ServiceLocator.log.w('Could not release split-screen player: $error');
+    }
   }
 }
 
 class MultiScreenProvider extends ChangeNotifier {
+  MultiScreenProvider({Future<String> Function(String url)? resolveUrl})
+      : _resolveUrl = resolveUrl ?? _resolveStreamUrl;
+
+  final Future<String> Function(String url) _resolveUrl;
+  bool _disposed = false;
+
+  static Future<String> _resolveStreamUrl(String url) =>
+      ServiceLocator.redirectCache.resolveRealPlayUrl(url);
   // 4个屏幕的播放器状态
   final List<ScreenPlayerState> _screens = List.generate(4, (_) => ScreenPlayerState());
   int _activeScreenIndex = 0;
@@ -108,14 +125,20 @@ class MultiScreenProvider extends ChangeNotifier {
       bufferStrength: bufferStrength,
     );
 
-    final channels = List<Channel?>.from(_screens.map((s) => s.channel));
-    for (int i = 0; i < _screens.length; i++) {
-      await _disposeScreenPlayer(i);
-    }
-    for (int i = 0; i < channels.length; i++) {
-      if (channels[i] != null) {
-        await playChannelOnScreen(i, channels[i]!, skipHistory: true);
-      }
+    final screens = List.of(_screens);
+    await Future.wait([
+      for (var index = 0; index < screens.length; index++)
+        _reinitializeScreen(index, screens[index]),
+    ]);
+  }
+
+  Future<void> _reinitializeScreen(int index, ScreenPlayerState screen) async {
+    final cleanup = screen.dispose(keepChannel: true);
+    final request = screen._playRequest;
+    await cleanup;
+    final channel = screen.channel;
+    if (_isCurrent(index, screen, request) && channel != null) {
+      await playChannelOnScreen(index, channel, skipHistory: true);
     }
   }
   
@@ -173,143 +196,128 @@ class MultiScreenProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  // 在指定屏幕播放频道
-  Future<void> playChannelOnScreen(int screenIndex, Channel channel,
-      {bool skipHistory = false}) async {
-    if (screenIndex < 0 || screenIndex >= 4) return;
-    
-    // 使用 currentUrl 而不是 url，以保留当前选择的源索引
+  Future<void> playChannelOnScreen(
+    int screenIndex,
+    Channel channel, {
+    bool skipHistory = false,
+  }) {
+    if (_disposed || screenIndex < 0 || screenIndex >= _screens.length) {
+      return Future.value();
+    }
+    return _playChannel(screenIndex, _screens[screenIndex], channel,
+        skipHistory: skipHistory);
+  }
+
+  bool _isCurrent(int index, ScreenPlayerState screen, int request) =>
+      !_disposed && identical(_screens[index], screen) &&
+      request == screen._playRequest;
+
+  Future<void> _playChannel(
+    int index,
+    ScreenPlayerState screen,
+    Channel channel, {
+    required bool skipHistory,
+    bool useSoftwareDecoding = false,
+  }) async {
+    final oldChannel = screen.channel;
     final playUrl = channel.currentUrl;
-    ServiceLocator.log.d('MultiScreenProvider: playChannelOnScreen - screenIndex=$screenIndex, channel=${channel.name}, sourceIndex=${channel.currentSourceIndex}, url=$playUrl, activeScreen=$_activeScreenIndex');
-    
-    final screen = _screens[screenIndex];
-    
-    // 如果已经在播放相同的频道和相同的源，不重复播放
-    if (screen.channel?.currentUrl == playUrl && screen.isPlaying) {
-      ServiceLocator.log.d('MultiScreenProvider: Already playing same channel and source, skipping');
-      return;
-    }
-    
-    // Windows端分屏模式也需要记录观看历史
-    if (!skipHistory && channel.id != null) {
-      await ServiceLocator.watchHistory
-          .addWatchHistory(channel.id!, channel.playlistId);
-      ServiceLocator.log.d('MultiScreenProvider: Recorded watch history for channel ${channel.name} (Windows multi-screen)');
-    }
-    
+    if (!useSoftwareDecoding && screen.isPlaying && oldChannel != null &&
+        oldChannel.id == channel.id && oldChannel.currentUrl == playUrl) return;
+
+    final request = ++screen._playRequest;
+    screen._openingRequest = null;
+    screen.isPlaying = false;
     screen.isLoading = true;
     screen.error = null;
     screen.channel = channel;
     screen.position = Duration.zero;
     screen.duration = Duration.zero;
     notifyListeners();
-    
+    if (!_isCurrent(index, screen, request)) return;
+    final id = channel.id;
+    if (!skipHistory && id != null) {
+      unawaited(ServiceLocator.watchHistory.addWatchHistory(id, channel.playlistId));
+    }
+
     try {
-      // 如果播放器不存在，创建新的播放器
-      if (screen.player == null) {
-        ServiceLocator.log.d('MultiScreenProvider: Creating new player for screen $screenIndex');
-        _createPlayerForScreen(screenIndex, useSoftwareDecoding: false);
-        
-        // 监听播放状态
-        screen.player!.stream.playing.listen((playing) {
-          ServiceLocator.log.d('MultiScreenProvider: Screen $screenIndex playing=$playing');
-          screen.isPlaying = playing;
-          // 播放开始后确保音量正确（使用当前的 _activeScreenIndex）
-          if (playing) {
-            _applyVolumeToScreen(screenIndex);
-          }
-          notifyListeners();
-        });
-        
-        // 监听视频尺寸
-        screen.player!.stream.width.listen((width) {
-          screen.videoWidth = width ?? 0;
-          notifyListeners();
-        });
-        
-        screen.player!.stream.height.listen((height) {
-          screen.videoHeight = height ?? 0;
-          notifyListeners();
-        });
-
-        screen.player!.stream.position.listen((position) {
-          screen.position = position;
-          notifyListeners();
-        });
-
-        screen.player!.stream.duration.listen((duration) {
-          screen.duration = duration;
-          notifyListeners();
-        });
-        
-        // 监听错误
-        screen.player!.stream.error.listen((error) async {
-          if (error.isNotEmpty) {
-            ServiceLocator.log.d('MultiScreenProvider: Screen $screenIndex error=$error');
-            if (_shouldTrySoftwareFallback(error, screen)) {
-              _attemptSoftwareFallback(screenIndex);
-              return;
-            }
-            final switched =
-                await _tryNextSourceOnError(screenIndex, screen, error);
-            if (switched) return;
-            screen.error = error;
-            screen.isLoading = false;
-            notifyListeners();
-          }
-        });
-        
-        // 监听缓冲状态
-        screen.player!.stream.buffering.listen((buffering) {
-          screen.isLoading = buffering;
-          notifyListeners();
-        });
+      final oldPlayer = screen.player;
+      if (oldPlayer != null) {
+        if (useSoftwareDecoding) {
+          screen.isSoftwareDecoding = true;
+          screen.player = null;
+          screen.videoController = null;
+          await oldPlayer.dispose();
+        } else {
+          await oldPlayer.stop();
+        }
       }
-      
-      // 设置音量（只有活动屏幕有声音，使用有效音量包含音量增强）
-      _applyVolumeToScreen(screenIndex);
-      
-      // 解析真实播放地址（处理302重定向）
-      ServiceLocator.log.d('MultiScreenProvider: >>> 屏幕$screenIndex 开始解析302重定向');
-      final redirectStartTime = DateTime.now();
-      
-      final realUrl = await ServiceLocator.redirectCache.resolveRealPlayUrl(playUrl);
-      
-      final redirectTime = DateTime.now().difference(redirectStartTime).inMilliseconds;
-      ServiceLocator.log.d('MultiScreenProvider: >>> 屏幕$screenIndex 302重定向解析完成，耗时: ${redirectTime}ms');
-      ServiceLocator.log.d('MultiScreenProvider: >>> 屏幕$screenIndex 使用播放地址: $realUrl');
-      
-      // 播放频道（使用解析后的真实URL）
-      ServiceLocator.log.d('MultiScreenProvider: Opening media for screen $screenIndex: $realUrl');
-      final playStartTime = DateTime.now();
-      
-      final userAgent = ServiceLocator.settings?.userAgent ?? SettingsProvider.defaultUserAgent;
-      ServiceLocator.log.d('MultiScreenProvider: 屏幕$screenIndex User-Agent: $userAgent');
-      await screen.player!.open(Media(realUrl, httpHeaders: {'User-Agent': userAgent}));
-      
-      final playTime = DateTime.now().difference(playStartTime).inMilliseconds;
-      ServiceLocator.log.d('MultiScreenProvider: >>> 屏幕$screenIndex 播放器初始化完成，耗时: ${playTime}ms');
-      
-      // 播放开始后再次确保音量正确
-      _applyVolumeToScreen(screenIndex);
-      
-      screen.isLoading = false;
-      ServiceLocator.log.d('MultiScreenProvider: Screen $screenIndex started playing');
+      if (!_isCurrent(index, screen, request)) return;
+      final resolvedUrl = await _resolveUrl(playUrl);
+      if (!_isCurrent(index, screen, request)) return;
+
+      final player = screen.player ??
+          _createPlayerForScreen(index, useSoftwareDecoding: useSoftwareDecoding);
+      _applyVolumeToScreen(index);
+      screen._openingRequest = request;
+      final userAgent =
+          ServiceLocator.settings?.userAgent ?? SettingsProvider.defaultUserAgent;
+      await player.open(Media(resolvedUrl, httpHeaders: {'User-Agent': userAgent}));
+      if (!_isCurrent(index, screen, request)) return;
+
+      _applyVolumeToScreen(index);
+      screen.isLoading = player.state.buffering;
       notifyListeners();
-    } catch (e) {
-      ServiceLocator.log.d('MultiScreenProvider: Screen $screenIndex playback error: $e');
-      final switched =
-          await _tryNextSourceOnError(screenIndex, screen, e.toString());
-      if (switched) return;
-      screen.error = e.toString();
-      screen.isLoading = false;
-      notifyListeners();
+    } catch (error) {
+      await _recoverPlayback(index, screen, request, error.toString());
     }
   }
 
-  void _createPlayerForScreen(int screenIndex, {required bool useSoftwareDecoding}) {
+  void _listenToScreen(int index, ScreenPlayerState screen, Player player) {
+    bool isCurrentPlayer() => identical(screen.player, player) &&
+        _isCurrent(index, screen, screen._openingRequest ?? -1);
+
+    player.stream.playing.listen((playing) {
+      if (!isCurrentPlayer()) return;
+      screen.isPlaying = playing;
+      if (playing) _applyVolumeToScreen(index);
+      notifyListeners();
+    });
+    player.stream.width.listen((width) {
+      if (!isCurrentPlayer() || screen.videoWidth == (width ?? 0)) return;
+      screen.videoWidth = width ?? 0;
+      notifyListeners();
+    });
+    player.stream.height.listen((height) {
+      if (!isCurrentPlayer() || screen.videoHeight == (height ?? 0)) return;
+      screen.videoHeight = height ?? 0;
+      notifyListeners();
+    });
+    player.stream.position.listen((position) {
+      if (!isCurrentPlayer()) return;
+      final previous = screen.position;
+      screen.position = position;
+      if (index == _activeScreenIndex && position.inSeconds != previous.inSeconds) {
+        notifyListeners();
+      }
+    });
+    player.stream.duration.listen((duration) {
+      if (!isCurrentPlayer()) return;
+      screen.duration = duration;
+      if (index == _activeScreenIndex) notifyListeners();
+    });
+    player.stream.error.listen((error) {
+      if (error.isEmpty || !isCurrentPlayer()) return;
+      unawaited(_recoverPlayback(index, screen, screen._playRequest, error));
+    });
+    player.stream.buffering.listen((buffering) {
+      if (!isCurrentPlayer() || screen.isLoading == buffering) return;
+      screen.isLoading = buffering;
+      notifyListeners();
+    });
+  }
+
+  Player _createPlayerForScreen(int screenIndex, {required bool useSoftwareDecoding}) {
     final screen = _screens[screenIndex];
-    screen.player?.dispose();
 
     final bufferSize = switch (_bufferStrength) {
       'fast' => 32 * 1024 * 1024,
@@ -371,6 +379,8 @@ class MultiScreenProvider extends ChangeNotifier {
     );
     screen.isSoftwareDecoding = effectiveSoftware;
     screen.softwareFallbackAttempted = effectiveSoftware;
+    _listenToScreen(screenIndex, screen, player);
+    return player;
   }
 
   bool _shouldTrySoftwareFallback(String error, ScreenPlayerState screen) {
@@ -384,42 +394,35 @@ class MultiScreenProvider extends ChangeNotifier {
         lower.contains('hardware');
   }
 
-  Future<void> _attemptSoftwareFallback(int screenIndex) async {
-    final screen = _screens[screenIndex];
-    if (screen.channel == null) return;
-    screen.softwareFallbackAttempted = true;
-    _createPlayerForScreen(screenIndex, useSoftwareDecoding: true);
-    await playChannelOnScreen(screenIndex, screen.channel!, skipHistory: true);
-  }
-
-  Future<bool> _tryNextSourceOnError(
-      int screenIndex, ScreenPlayerState screen, String error) async {
+  Future<void> _recoverPlayback(
+    int index,
+    ScreenPlayerState screen,
+    int request,
+    String error,
+  ) async {
+    if (!_isCurrent(index, screen, request) ||
+        screen._recoveringRequest == request) return;
+    screen._recoveringRequest = request;
     final channel = screen.channel;
-    if (channel == null || !channel.hasMultipleSources) return false;
+    if (channel == null) return;
 
-    final nextIndex = channel.currentSourceIndex + 1;
-    if (nextIndex >= channel.sourceCount) {
-      ServiceLocator.log.d(
-          'MultiScreenProvider: Screen $screenIndex all sources failed, lastError=$error');
-      return false;
+    if (_shouldTrySoftwareFallback(error, screen)) {
+      screen.softwareFallbackAttempted = true;
+      await _playChannel(index, screen, channel,
+          skipHistory: true, useSoftwareDecoding: true);
+    } else if (channel.currentSourceIndex + 1 < channel.sourceCount) {
+      await _playChannel(
+        index,
+        screen,
+        channel.copyWith(currentSourceIndex: channel.currentSourceIndex + 1),
+        skipHistory: true,
+        useSoftwareDecoding: screen.player == null && screen.isSoftwareDecoding,
+      );
+    } else {
+      screen.error = error;
+      screen.isLoading = false;
+      notifyListeners();
     }
-
-    final nextChannel = channel.copyWith(currentSourceIndex: nextIndex);
-    ServiceLocator.log.d(
-        'MultiScreenProvider: Screen $screenIndex source ${channel.currentSourceIndex + 1}/${channel.sourceCount} failed, trying ${nextIndex + 1}/${channel.sourceCount}');
-    await playChannelOnScreen(screenIndex, nextChannel, skipHistory: true);
-    return true;
-  }
-
-  Future<void> _disposeScreenPlayer(int screenIndex) async {
-    final screen = _screens[screenIndex];
-    if (screen.player != null) {
-      await screen.player!.stop();
-      await screen.player!.dispose();
-    }
-    screen.player = null;
-    screen.videoController = null;
-    screen.isPlaying = false;
   }
   
   // 应用音量到指定屏幕
@@ -445,75 +448,43 @@ class MultiScreenProvider extends ChangeNotifier {
     }
   }
 
-  // 停止指定屏幕的播放
-  void stopScreen(int screenIndex) {
-    if (screenIndex < 0 || screenIndex >= 4) return;
-    
-    final screen = _screens[screenIndex];
-    screen.player?.stop();
-    screen.isPlaying = false;
-    screen.channel = null;
-    notifyListeners();
-  }
+  void stopScreen(int screenIndex) => clearScreen(screenIndex);
 
-  // 清空指定屏幕
   void clearScreen(int screenIndex) {
-    if (screenIndex < 0 || screenIndex >= 4) return;
-    
+    if (_disposed || screenIndex < 0 || screenIndex >= _screens.length) return;
     final screen = _screens[screenIndex];
-    screen.dispose();
     _screens[screenIndex] = ScreenPlayerState();
+    unawaited(screen.dispose());
     notifyListeners();
   }
 
-  // 清空所有屏幕
   Future<void> clearAllScreens() async {
-    ServiceLocator.log.d('MultiScreenProvider: clearAllScreens - stopping all players');
-    final futures = <Future>[];
-    for (int i = 0; i < 4; i++) {
-      final screen = _screens[i];
-      // 先停止播放
-      if (screen.player != null) {
-        ServiceLocator.log.d('MultiScreenProvider: Stopping player for screen $i');
-        // 设置音量为0确保没有声音
-        screen.player!.setVolume(0);
-        futures.add(screen.player!.stop());
-      }
-    }
-    // 等待所有播放器停止
-    await Future.wait(futures);
-    
-    // 再释放资源
-    for (int i = 0; i < 4; i++) {
-      await _screens[i].dispose();
-      _screens[i] = ScreenPlayerState();
+    if (_disposed) return;
+    final oldScreens = List.of(_screens);
+    for (var index = 0; index < _screens.length; index++) {
+      _screens[index] = ScreenPlayerState();
     }
     _activeScreenIndex = 0;
     notifyListeners();
+    await Future.wait(oldScreens.map((screen) => screen.dispose()));
   }
 
-  // 暂停所有屏幕（保留频道信息，以便恢复）
   void pauseAllScreens() {
-    for (int i = 0; i < 4; i++) {
-      final screen = _screens[i];
-      // 停止并释放播放器，但保留频道信息
-      screen.player?.dispose();
-      screen.player = null;
-      screen.videoController = null;
-      screen.isPlaying = false;
+    for (final screen in _screens) {
+      unawaited(screen.dispose(keepChannel: true));
     }
     notifyListeners();
   }
 
-  // 恢复所有屏幕播放（重新播放记住的频道）
-  Future<void> resumeAllScreens() async {
-    for (int i = 0; i < 4; i++) {
-      final screen = _screens[i];
-      if (screen.channel != null) {
-        // 重新播放该频道
-        await playChannelOnScreen(i, screen.channel!);
-      }
-    }
+  Future<void> resumeAllScreens({Channel? activeChannel}) async {
+    final channels = _screens.map((screen) => screen.channel).toList();
+    if (activeChannel != null) channels[_activeScreenIndex] = activeChannel;
+    await Future.wait([
+      for (var index = 0; index < channels.length; index++)
+        if (channels[index] case final Channel channel)
+          playChannelOnScreen(index, channel,
+              skipHistory: index != _activeScreenIndex || activeChannel == null),
+    ]);
   }
 
   // 检查是否有任何屏幕在播放
@@ -618,8 +589,9 @@ class MultiScreenProvider extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     for (final screen in _screens) {
-      screen.dispose();
+      unawaited(screen.dispose());
     }
     super.dispose();
   }

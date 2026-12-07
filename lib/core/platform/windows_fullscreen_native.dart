@@ -56,6 +56,7 @@ class WindowsFullscreenNative {
 
   // 保存原始窗口状态
   static int? _savedStyle;
+  static int? _fullscreenWindow;
   static int? _savedX;
   static int? _savedY;
   static int? _savedWidth;
@@ -129,7 +130,7 @@ class WindowsFullscreenNative {
 
   /// 检查是否全屏
   static bool isFullScreen() {
-    final hwnd = getWindowHandle();
+    final hwnd = _fullscreenWindow ?? getWindowHandle();
     if (hwnd == null) return false;
 
     try {
@@ -181,6 +182,7 @@ class WindowsFullscreenNative {
         swpFrameChanged | swpNozorder | swpShowwindow,
       );
 
+      _fullscreenWindow = hwnd;
       return true;
     } catch (e) {
       print('Failed to enter fullscreen: $e');
@@ -190,7 +192,7 @@ class WindowsFullscreenNative {
 
   /// 退出全屏
   static bool exitFullScreen() {
-    final hwnd = getWindowHandle();
+    final hwnd = _fullscreenWindow;
     if (hwnd == null) return false;
 
     try {
@@ -215,13 +217,15 @@ class WindowsFullscreenNative {
 
       // 显示窗口
       _showWindow!(hwnd, swShow);
-
+      _fullscreenWindow = null;
       return true;
     } catch (e) {
       print('Failed to exit fullscreen: $e');
       return false;
     }
   }
+
+  static bool get hasNativeFullscreen => _fullscreenWindow != null;
 
   /// 切换全屏状态
   static bool toggleFullScreen() {

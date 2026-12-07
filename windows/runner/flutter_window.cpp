@@ -1,8 +1,95 @@
 #include "flutter_window.h"
 
+#include <flutter_windows.h>
+
+#include <algorithm>
+#include <cstdint>
 #include <optional>
+#include <variant>
 
 #include "flutter/generated_plugin_registrant.h"
+
+namespace {
+
+bool PlaceMiniWindow(HWND window) {
+  const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO info{};
+  info.cbSize = sizeof(info);
+  if (!GetMonitorInfo(monitor, &info)) {
+    return false;
+  }
+
+  const RECT& work_area = info.rcWork;
+  const int work_width = work_area.right - work_area.left;
+  const int work_height = work_area.bottom - work_area.top;
+  const int dpi = static_cast<int>(FlutterDesktopGetDpiForMonitor(monitor));
+  const int width = std::min(work_width, MulDiv(400, dpi, 96));
+  const int height = std::min(work_height, MulDiv(225, dpi, 96));
+  const int margin = MulDiv(20, dpi, 96);
+  const int x = std::max<int>(work_area.left, work_area.right - width - margin);
+  const int y = std::max<int>(work_area.top, work_area.bottom - height - margin);
+  return SetWindowPos(window, nullptr, x, y, width, height,
+                      SWP_NOZORDER | SWP_NOACTIVATE) != FALSE;
+}
+
+flutter::EncodableValue ReadWindowBounds(HWND window) {
+  if (IsZoomed(window)) {
+    ShowWindow(window, SW_RESTORE);
+  }
+  RECT bounds{};
+  if (!GetWindowRect(window, &bounds)) {
+    return flutter::EncodableValue();
+  }
+  return flutter::EncodableValue(flutter::EncodableList{
+      flutter::EncodableValue(static_cast<int32_t>(bounds.left)),
+      flutter::EncodableValue(static_cast<int32_t>(bounds.top)),
+      flutter::EncodableValue(static_cast<int32_t>(bounds.right - bounds.left)),
+      flutter::EncodableValue(static_cast<int32_t>(bounds.bottom - bounds.top)),
+  });
+}
+
+bool RestoreWindowBounds(HWND window, const flutter::EncodableValue* arguments) {
+  const auto* bounds =
+      arguments ? std::get_if<flutter::EncodableList>(arguments) : nullptr;
+  if (!bounds || bounds->size() != 4) {
+    return false;
+  }
+  int32_t values[4]{};
+  for (size_t i = 0; i < bounds->size(); ++i) {
+    const auto* value = std::get_if<int32_t>(&(*bounds)[i]);
+    if (!value) {
+      return false;
+    }
+    values[i] = *value;
+  }
+  int x = values[0];
+  int y = values[1];
+  int width = values[2];
+  int height = values[3];
+  if (width <= 0 || height <= 0) {
+    return false;
+  }
+
+  RECT target{x, y, x + width, y + height};
+  if (!MonitorFromRect(&target, MONITOR_DEFAULTTONULL)) {
+    const HMONITOR monitor =
+        MonitorFromRect(&target, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    if (!GetMonitorInfo(monitor, &info)) {
+      return false;
+    }
+    const RECT& work_area = info.rcWork;
+    width = std::min<int>(width, work_area.right - work_area.left);
+    height = std::min<int>(height, work_area.bottom - work_area.top);
+    x = std::clamp<int>(x, work_area.left, work_area.right - width);
+    y = std::clamp<int>(y, work_area.top, work_area.bottom - height);
+  }
+  return SetWindowPos(window, nullptr, x, y, width, height,
+                      SWP_NOZORDER | SWP_NOACTIVATE) != FALSE;
+}
+
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -26,6 +113,23 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  window_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "com.flutteriptv/window",
+          &flutter::StandardMethodCodec::GetInstance());
+  window_channel_->SetMethodCallHandler(
+      [this](const auto& call, auto result) {
+        if (call.method_name() == "placeMiniWindow") {
+          result->Success(flutter::EncodableValue(PlaceMiniWindow(GetHandle())));
+        } else if (call.method_name() == "prepareMiniWindow") {
+          result->Success(ReadWindowBounds(GetHandle()));
+        } else if (call.method_name() == "restoreWindowBounds") {
+          result->Success(flutter::EncodableValue(
+              RestoreWindowBounds(GetHandle(), call.arguments())));
+        } else {
+          result->NotImplemented();
+        }
+      });
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -40,6 +144,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  window_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

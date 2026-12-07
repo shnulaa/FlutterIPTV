@@ -439,7 +439,7 @@ class _DlnaAwareAppState extends State<_DlnaAwareApp> with WindowListener {
         try {
           final channelProvider = context.read<ChannelProvider>();
           await channelProvider
-              .loadChannels(playlistProvider.activePlaylist!.id!);
+              .loadChannels(playlistProvider.activePlaylist!.id!, forceRefresh: true);
         } catch (e) {
           ServiceLocator.log.d('重新加载频道失败: $e', tag: 'AutoRefresh');
         }

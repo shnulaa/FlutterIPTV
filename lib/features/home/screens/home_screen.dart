@@ -51,7 +51,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
   final ScrollController _scrollController = ScrollController(); // 添加滚动控制器
   final FocusNode _continueButtonFocusNode = FocusNode(); // 继续观看按钮的焦点节点
   bool _hasTriggeredEmptyChannelLoad = false; // ✅ 标记是否已触发空频道加载，避免重复触发
-  bool _tvAutoPlayAttempted = false;
+  bool _startupAutoPlayAttempted = false;
+  late final ChannelProvider _observedChannels;
+  late final PlaylistProvider _observedPlaylists;
+  late final FavoritesProvider _observedFavorites;
+  int _historyRequest = 0;
 
   bool get _isAndroidTv => PlatformDetector.isAndroid && PlatformDetector.isTV;
 
@@ -59,16 +63,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this); // 监听应用生命周期
+    _observedChannels = context.read<ChannelProvider>();
+    _observedPlaylists = context.read<PlaylistProvider>();
+    _observedFavorites = context.read<FavoritesProvider>();
     _loadData();
     _loadVersion();
     _checkForUpdates();
     // 监听频道变化
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<ChannelProvider>().addListener(_onChannelProviderChanged);
-      context.read<PlaylistProvider>().addListener(_onPlaylistProviderChanged);
-      context
-          .read<FavoritesProvider>()
-          .addListener(_onFavoritesProviderChanged);
+      if (!mounted) return;
+      _observedChannels.addListener(_onChannelProviderChanged);
+      _observedPlaylists.addListener(_onPlaylistProviderChanged);
+      _observedFavorites.addListener(_onFavoritesProviderChanged);
     });
   }
 
@@ -140,7 +146,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
     _continueButtonFocusNode.dispose(); // 释放焦点节点
     WidgetsBinding.instance.removeObserver(this); // 移除生命周期监听
     AppRouter.routeObserver.unsubscribe(this); // 移除路由监听
-    // 移除监听器时需要小心，因为 context 可能已经不可用
+    _observedChannels.removeListener(_onChannelProviderChanged);
+    _observedPlaylists.removeListener(_onPlaylistProviderChanged);
+    _observedFavorites.removeListener(_onFavoritesProviderChanged);
     super.dispose();
   }
 
@@ -182,11 +190,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
         // 1. 清空 setState 队列
         clearPendingSetState();
         
-        // 2. 清空 Provider 缓存和通知队列
-        channelProvider.clearCache(); // 清空旧缓存
-        channelProvider.clearLogoLoadingQueue(); // 清理旧的台标加载任务
-        
-        // 3. 加载新数据
         channelProvider.loadAllChannelsToCache(currentPlaylistId);
       }
     }
@@ -207,11 +210,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
           // 1. 清空 setState 队列
           clearPendingSetState();
           
-          // 2. 清空 Provider 缓存和通知队列
-          channelProvider.clearCache(); // 清空缓存
-          channelProvider.clearLogoLoadingQueue(); // 清理旧的台标加载任务
-          
-          // 3. 重新加载频道
           channelProvider.loadAllChannelsToCache(currentId);
         }
         
@@ -279,6 +277,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
         ServiceLocator.log.d('加载所有频道', tag: 'HomeScreen');
         await channelProvider.loadAllChannels();
       }
+      if (!mounted || activePlaylist?.id != playlistProvider.activePlaylist?.id) {
+        return;
+      }
 
       ServiceLocator.log.d('加载收藏列表', tag: 'HomeScreen');
       await favoritesProvider.loadFavorites();
@@ -314,23 +315,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
       }
 
       // 自动播放功能：数据加载完成后延迟500ms自动播放
-      if (settingsProvider.autoPlay && mounted) {
-        if (_isAndroidTv) {
-          if (_tvAutoPlayAttempted) return;
-          _tvAutoPlayAttempted = true;
-          Future.delayed(const Duration(milliseconds: 500), () {
-            if (!mounted ||
-                !settingsProvider.autoPlay ||
-                _selectedNavIndex != 0 ||
-                ModalRoute.of(context)?.isCurrent != true) {
-              return;
-            }
-            _continueTvPlayback(channelProvider, settingsProvider);
-          });
-          return;
-        }
+      if (settingsProvider.autoPlay && mounted && !_startupAutoPlayAttempted) {
+        _startupAutoPlayAttempted = true;
         Future.delayed(const Duration(milliseconds: 500), () {
-          if (!mounted) return;
+          if (!mounted ||
+              !settingsProvider.autoPlay ||
+              _selectedNavIndex != 0 ||
+              activePlaylist?.id != playlistProvider.activePlaylist?.id ||
+              ModalRoute.of(context)?.isCurrent != true) {
+            return;
+          }
+          if (_isAndroidTv) {
+            _continueTvPlayback(channelProvider, settingsProvider);
+            return;
+          }
 
           // 获取上次播放状态
           final isMultiScreenMode = settingsProvider.lastPlayMode == 'multi' &&
@@ -370,31 +368,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
   void _refreshWatchHistory() async {
     if (!mounted) return;
 
-    final playlistProvider = context.read<PlaylistProvider>();
-    final activePlaylist = playlistProvider.activePlaylist;
-    
-    if (activePlaylist?.id == null) {
-      if (_watchHistoryChannels.isNotEmpty) {
-        throttledSetState(() {
-          _watchHistoryChannels = [];
-        });
-      }
-      return;
-    }
-
-    // 异步加载观看记录
-    ServiceLocator.watchHistory.getWatchHistory(activePlaylist!.id!, limit: 20).then((history) {
-      if (mounted) {
-        throttledSetState(() {
-          _watchHistoryChannels = history;
-        });
-      }
-    }).catchError((e) {
-      ServiceLocator.log.e('加载观看记录失败: $e', tag: 'HomeScreen');
-      if (mounted) {
-        throttledSetState(() {
-          _watchHistoryChannels = [];
-        });
+    final request = ++_historyRequest;
+    final playlistId = _observedPlaylists.activePlaylist?.id;
+    final history = playlistId == null
+        ? const <Channel>[]
+        : await ServiceLocator.watchHistory.getWatchHistory(playlistId, limit: 20);
+    if (!mounted || request != _historyRequest) return;
+    if (history.isEmpty && _watchHistoryChannels.isEmpty) return;
+    throttledSetState(() {
+      if (request == _historyRequest &&
+          playlistId == _observedPlaylists.activePlaylist?.id) {
+        _watchHistoryChannels = history;
       }
     });
   }
@@ -772,7 +756,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
     } else if (settingsProvider.rememberLastChannel &&
         settingsProvider.lastChannelId != null) {
       try {
-        lastChannel = provider.channels.firstWhere(
+        lastChannel = provider.allChannels.firstWhere(
           (c) => c.id == settingsProvider.lastChannelId,
         );
       } catch (_) {
@@ -1076,7 +1060,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
         if (success) {
           // Reload channels
           if (activePlaylist.id != null) {
-            await channelProvider.loadChannels(activePlaylist.id!);
+            await channelProvider.loadChannels(activePlaylist.id!, forceRefresh: true);
             
             // Clear logo cache
             clearAllLogoCache();

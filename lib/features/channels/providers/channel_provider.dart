@@ -5,6 +5,13 @@ import '../../../core/models/channel_group.dart';
 import '../../../core/services/service_locator.dart';
 
 class ChannelProvider extends ChangeNotifier {
+  ChannelProvider({
+    Future<List<Map<String, dynamic>>> Function(int? playlistId)? queryChannels,
+  }) : _queryChannels = queryChannels ?? _readChannels;
+
+  final Future<List<Map<String, dynamic>>> Function(int? playlistId)
+      _queryChannels;
+  Completer<void>? _catalogLoad;
   // ✅ 全局缓存：一次性加载所有频道
   List<Channel> _allChannels = [];
   List<ChannelGroup> _allGroups = [];
@@ -72,6 +79,7 @@ class ChannelProvider extends ChangeNotifier {
 
   @override
   void dispose() {
+    _catalogLoad = null;
     _notifyTimer?.cancel();
     super.dispose();
   }
@@ -136,6 +144,8 @@ class ChannelProvider extends ChangeNotifier {
 
   // ✅ 清空全局缓存（切换/刷新/删除 playlist 时调用）
   void clearCache() {
+    _catalogLoad = null;
+    _isLoading = false;
     // 1. 取消所有待通知主线程的队列
     _notifyTimer?.cancel();
     _hasPendingNotify = false;
@@ -144,70 +154,81 @@ class ChannelProvider extends ChangeNotifier {
     _loadingGeneration++;
     
     // 3. 清空所有缓存数据
-    _allChannels.clear();
-    _allGroups.clear();
-    _displayedChannels.clear();
-    _displayedCount = 0;
-    _hasMoreToDisplay = true;
+    _allChannels = [];
+    _allGroups = [];
+    _resetDisplay();
     _currentPlaylistId = null;
     
     ServiceLocator.log.i('缓存已清空，台标加载已取消 (generation: $_loadingGeneration)', tag: 'ChannelProvider');
   }
 
-  // ✅ 加载所有频道到全局缓存（一次性加载，但UI分页显示）
-  Future<void> loadAllChannelsToCache(int playlistId, {bool loadMore = false}) async {
-    if (loadMore) {
-      // UI加载更多：从缓存中取下一批显示
-      return _loadMoreToDisplay();
+  Future<void> loadAllChannelsToCache(
+    int playlistId, {
+    bool loadMore = false,
+    bool forceRefresh = false,
+  }) {
+    if (loadMore) return _loadMoreToDisplay();
+    return _loadCatalog(playlistId, forceRefresh: forceRefresh);
+  }
+
+  Future<void> _loadCatalog(int? playlistId, {required bool forceRefresh}) {
+    final pending = _catalogLoad;
+    if (!forceRefresh && pending != null && playlistId == _currentPlaylistId) {
+      return pending.future;
     }
 
-    // 首次加载：清空缓存并重置状态
-    ServiceLocator.log.i('加载所有频道到全局缓存: $playlistId', tag: 'ChannelProvider');
     clearCache();
+    final load = Completer<void>();
+    _catalogLoad = load;
     _currentPlaylistId = playlistId;
     _isLoading = true;
     _error = null;
-    _immediateNotify(); // 立即通知加载开始
+    _immediateNotify();
+    unawaited(_completeCatalogLoad(playlistId, load));
+    return load.future;
+  }
 
-    final startTime = DateTime.now();
-
+  Future<void> _completeCatalogLoad(int? playlistId, Completer<void> load) async {
     try {
-      // ✅ 一次性加载所有频道到缓存
-      final results = await ServiceLocator.database.query(
+      if (_catalogLoad != load) return;
+      final rows = await _queryChannels(playlistId);
+      if (_catalogLoad != load) return;
+      _allChannels = rows.map(Channel.fromMap).toList();
+      _onCacheLoadComplete();
+      await _loadMoreToDisplay(isInitial: true);
+    } catch (error) {
+      if (_catalogLoad != load) return;
+      ServiceLocator.log.e('加载频道失败', tag: 'ChannelProvider', error: error);
+      _error = 'Failed to load channels: $error';
+      _allChannels = [];
+      _allGroups = [];
+      _displayedChannels.clear();
+    } finally {
+      if (_catalogLoad == load) {
+        _catalogLoad = null;
+        _isLoading = false;
+        _immediateNotify();
+      }
+      load.complete();
+    }
+  }
+
+  static Future<List<Map<String, dynamic>>> _readChannels(int? playlistId) {
+    final database = ServiceLocator.database;
+    if (playlistId != null) {
+      return database.query(
         'channels',
         where: 'playlist_id = ? AND is_active = 1',
         whereArgs: [playlistId],
         orderBy: 'id ASC',
       );
-
-      _allChannels = results.map((r) => Channel.fromMap(r)).toList();
-      
-      ServiceLocator.log.i(
-          '数据库查询完成: ${_allChannels.length} 个频道',
-          tag: 'ChannelProvider');
-
-      // ✅ 统一处理缓存加载完成（统计分类等）
-      _onCacheLoadComplete();
-
-      // ✅ 初始显示第一批频道
-      _loadMoreToDisplay(isInitial: true);
-
-      // ✅ 备用台标已在数据库中，无需后台查询
-
-      final loadTime = DateTime.now().difference(startTime).inMilliseconds;
-      ServiceLocator.log.i(
-          '频道加载完成，耗时: ${loadTime}ms，显示: ${_displayedChannels.length}/${_allChannels.length}',
-          tag: 'ChannelProvider');
-      _error = null;
-    } catch (e) {
-      ServiceLocator.log.e('加载频道失败', tag: 'ChannelProvider', error: e);
-      _error = 'Failed to load channels: $e';
-      _allChannels = [];
-      _allGroups = [];
     }
-
-    _isLoading = false;
-    _immediateNotify(); // ✅ 加载完成，立即通知（重要状态变化）
+    return database.rawQuery('''
+        SELECT c.* FROM channels c
+        INNER JOIN playlists p ON c.playlist_id = p.id
+        WHERE c.is_active = 1 AND p.is_active = 1
+        ORDER BY c.id ASC
+      ''');
   }
 
   // ✅ 从缓存中加载更多到UI显示
@@ -246,61 +267,20 @@ class ChannelProvider extends ChangeNotifier {
     }
   }
 
-  // Load channels for a specific playlist (兼容旧代码)
-  Future<void> loadChannels(int playlistId, {bool loadMore = false}) async {
-    return loadAllChannelsToCache(playlistId, loadMore: loadMore);
-  }
+  Future<void> loadChannels(
+    int playlistId, {
+    bool loadMore = false,
+    bool forceRefresh = false,
+  }) =>
+      loadAllChannelsToCache(
+        playlistId,
+        loadMore: loadMore,
+        forceRefresh: forceRefresh,
+      );
 
-  // Load all channels from all active playlists (一次性加载到缓存，UI分页显示)
-  Future<void> loadAllChannels({bool loadMore = false}) async {
-    if (loadMore) {
-      // UI加载更多：从缓存中取下一批显示
-      return _loadMoreToDisplay();
-    }
-
-    clearCache();
-    _isLoading = true;
-    _error = null;
-    _immediateNotify(); // 立即通知加载开始
-
-    final startTime = DateTime.now();
-
-    try {
-      // ✅ 一次性加载所有频道到缓存
-      final results = await ServiceLocator.database.rawQuery('''
-        SELECT c.* FROM channels c
-        INNER JOIN playlists p ON c.playlist_id = p.id
-        WHERE c.is_active = 1 AND p.is_active = 1
-        ORDER BY c.id ASC
-      ''');
-
-      _allChannels = results.map((r) => Channel.fromMap(r)).toList();
-      
-      ServiceLocator.log.i(
-          '数据库查询完成: ${_allChannels.length} 个频道',
-          tag: 'ChannelProvider');
-
-      // ✅ 统一处理缓存加载完成（统计分类等）
-      _onCacheLoadComplete();
-
-      // ✅ 初始显示第一批频道
-      _loadMoreToDisplay(isInitial: true);
-
-      // ✅ 备用台标已在数据库中，无需后台查询
-
-      final loadTime = DateTime.now().difference(startTime).inMilliseconds;
-      ServiceLocator.log.i(
-          '所有频道加载完成，耗时: ${loadTime}ms，显示: ${_displayedChannels.length}/${_allChannels.length}',
-          tag: 'ChannelProvider');
-      _error = null;
-    } catch (e) {
-      _error = 'Failed to load channels: $e';
-      _allChannels = [];
-      _allGroups = [];
-    }
-
-    _isLoading = false;
-    _immediateNotify(); // ✅ 加载完成，立即通知（重要状态变化）
+  Future<void> loadAllChannels({bool loadMore = false}) {
+    if (loadMore) return _loadMoreToDisplay();
+    return _loadCatalog(null, forceRefresh: false);
   }
 
   void _updateGroups() {
@@ -626,8 +606,7 @@ class ChannelProvider extends ChangeNotifier {
 
   // Clear all data
   void clear() {
-    _allChannels = [];
-    _allGroups = [];
+    clearCache();
     _selectedGroup = null;
     _error = null;
     _immediateNotify(); // 立即通知清空完成
