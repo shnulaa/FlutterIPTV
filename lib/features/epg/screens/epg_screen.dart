@@ -13,9 +13,10 @@ import '../../settings/providers/settings_provider.dart';
 import '../providers/epg_provider.dart';
 
 class EpgScreen extends StatefulWidget {
-  const EpgScreen({super.key, this.channel});
+  const EpgScreen({super.key, this.channel, this.fromPlayer = false});
 
   final Channel? channel;
+  final bool fromPlayer;
 
   @override
   State<EpgScreen> createState() => _EpgScreenState();
@@ -56,6 +57,10 @@ class _EpgScreenState extends State<EpgScreen> {
 
   Future<void> _play(Channel channel, {Uri? archive, String? programme}) async {
     if (ModalRoute.of(context)?.isCurrent != true) return;
+    if (widget.fromPlayer && archive == null) {
+      Navigator.of(context).pop(true);
+      return;
+    }
     await Navigator.of(context).pushNamed(AppRouter.player, arguments: {
       'channelUrl': archive?.toString() ?? channel.url,
       'channelId': archive == null ? channel.id : null,

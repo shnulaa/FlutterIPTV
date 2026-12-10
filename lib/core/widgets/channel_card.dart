@@ -83,6 +83,10 @@ class _ChannelCardState extends State<ChannelCard> {
     
     final isTV = PlatformDetector.isTV;
     final isMobile = PlatformDetector.isMobile;
+    final guideInMenu = !isTV && (isMobile || PlatformDetector.isWindows);
+    final channel = widget.channel;
+    final onOptions = widget.onLongPress ??
+        (guideInMenu && channel != null ? () => _showGuideMenu(channel) : null);
 
     return TVFocusable(
       autofocus: widget.autofocus,
@@ -125,7 +129,8 @@ class _ChannelCardState extends State<ChannelCard> {
         );
       },
       child: GestureDetector(
-        onLongPress: isTV ? () => _showTVMenu(context) : widget.onLongPress,
+        onLongPress: isTV ? () => _showTVMenu(context) : onOptions,
+        onSecondaryTap: !isTV && PlatformDetector.isWindows ? onOptions : null,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -219,7 +224,7 @@ class _ChannelCardState extends State<ChannelCard> {
                         right: 6,
                         child: Icon(Icons.favorite, color: AppTheme.getPrimaryColor(context), size: 16),
                       ),
-                    if (widget.channel case final Channel channel)
+                    if (!guideInMenu && channel != null)
                       Positioned(
                         right: 3,
                         bottom: 3,
@@ -381,6 +386,24 @@ class _ChannelCardState extends State<ChannelCard> {
         ],
       ],
     );
+  }
+
+  Future<void> _showGuideMenu(Channel channel) async {
+    final openGuide = await showModalBottomSheet<bool>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: ListTile(
+          title: Text(AppStrings.of(context)?.programmeGuide ?? 'TV guide'),
+          subtitle: Text(channel.name),
+          leading: const Icon(Icons.calendar_today_outlined),
+          onTap: () => Navigator.pop(context, true),
+        ),
+      ),
+    );
+    if (openGuide == true && mounted) {
+      Navigator.pushNamed(context, AppRouter.epg,
+          arguments: {'channel': channel});
+    }
   }
 
   // TV端长按菜单

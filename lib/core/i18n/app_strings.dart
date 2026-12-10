@@ -59,6 +59,7 @@ class AppStrings {
   String get addFavorites => _localizedValues['addFavorites']!;
   String get channelInfo => _localizedValues['channelInfo']!;
   String get programmeTimeline => _localizedValues['programmeTimeline']!;
+  String get programmeGuide => _localizedValues['programmeGuide']!;
   String get timelineToday => _localizedValues['timelineToday']!;
   String get timelineNow => _localizedValues['timelineNow']!;
   String get timelinePreviousDay => _localizedValues['timelinePreviousDay']!;
@@ -736,6 +737,7 @@ class _AppStringsDelegate extends LocalizationsDelegate<AppStrings> {
     'addFavorites': '添加到收藏',
     'channelInfo': '频道信息',
     'programmeTimeline': '节目时间线',
+    'programmeGuide': '节目单',
     'timelineToday': '今天',
     'timelineNow': '现在',
     'timelinePreviousDay': '前一天',
@@ -1325,6 +1327,7 @@ class _AppStringsDelegate extends LocalizationsDelegate<AppStrings> {
     'addFavorites': 'Add to Favorites',
     'channelInfo': 'Channel Info',
     'programmeTimeline': 'Programme timeline',
+    'programmeGuide': 'TV guide',
     'timelineToday': 'Today',
     'timelineNow': 'Now',
     'timelinePreviousDay': 'Previous day',

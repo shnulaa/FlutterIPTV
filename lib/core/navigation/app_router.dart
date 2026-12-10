@@ -83,6 +83,7 @@ class AppRouter {
         return _buildRoute(
           EpgScreen(
             channel: args?['channel'] as Channel?,
+            fromPlayer: args?['fromPlayer'] == true,
           ),
           settings,
         );

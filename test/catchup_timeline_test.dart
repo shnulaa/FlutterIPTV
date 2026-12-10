@@ -1,14 +1,20 @@
 import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
 
+import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter_iptv/core/i18n/app_strings.dart';
 import 'package:flutter_iptv/core/models/channel.dart';
+import 'package:flutter_iptv/core/navigation/app_router.dart';
+import 'package:flutter_iptv/core/platform/platform_detector.dart';
 import 'package:flutter_iptv/core/services/catchup_service.dart';
 import 'package:flutter_iptv/core/services/epg_service.dart';
 import 'package:flutter_iptv/core/services/service_locator.dart';
 import 'package:flutter_iptv/core/utils/m3u_parser.dart';
+import 'package:flutter_iptv/core/widgets/channel_card.dart';
 import 'package:flutter_iptv/features/epg/providers/epg_provider.dart';
 import 'package:flutter_iptv/features/epg/screens/epg_screen.dart';
+import 'package:flutter_iptv/features/settings/providers/settings_provider.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -18,6 +24,118 @@ void main() {
   final originalHttpOverrides = HttpOverrides.current;
   setUpAll(() => HttpOverrides.global = null);
   tearDownAll(() => HttpOverrides.global = originalHttpOverrides);
+
+  testWidgets('Windows channel card opens the guide from its right-click menu',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.runAsync(ServiceLocator.initPrefs);
+    final channel = Channel(
+      playlistId: 1,
+      name: 'CCTV5',
+      url: 'https://example.com/live.m3u8',
+    );
+    Channel? opened;
+    await tester.pumpWidget(MaterialApp(
+      localizationsDelegates: const [AppStrings.delegate],
+      onGenerateRoute: (settings) {
+        expect(settings.name, AppRouter.epg);
+        opened = (settings.arguments as Map)['channel'] as Channel;
+        return MaterialPageRoute<void>(
+          builder: (_) => const Scaffold(body: Text('Guide page')),
+        );
+      },
+      home: Scaffold(
+        body: Center(
+          child: SizedBox(
+            width: 180,
+            height: 130,
+            child: ChannelCard(name: channel.name, channel: channel),
+          ),
+        ),
+      ),
+    ));
+    expect(find.byIcon(Icons.calendar_view_day_outlined), findsNothing);
+    final mouse = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await mouse.down(tester.getCenter(find.byType(ChannelCard)));
+    await mouse.up();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('TV guide'));
+    await tester.pumpAndSettle();
+    expect(opened, same(channel));
+    expect(find.text('Guide page'), findsOneWidget);
+  }, skip: !Platform.isWindows);
+
+  testWidgets('TV channel cards retain their guide shortcut', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.runAsync(ServiceLocator.initPrefs);
+    PlatformDetector.setTVMode(true);
+    addTearDown(() => PlatformDetector.setTVMode(false));
+    final channel = Channel(
+      playlistId: 1,
+      name: 'CCTV5',
+      url: 'https://example.com/live.m3u8',
+    );
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Center(
+          child: SizedBox(
+            width: 180,
+            height: 130,
+            child: ChannelCard(name: channel.name, channel: channel),
+          ),
+        ),
+      ),
+    ));
+    expect(find.byIcon(Icons.calendar_view_day_outlined), findsOneWidget);
+  });
+
+  testWidgets('watch live returns to the player which opened the guide',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.runAsync(ServiceLocator.initPrefs);
+    final guide = _FixtureGuide(const []);
+    final settings = SettingsProvider();
+    addTearDown(guide.dispose);
+    addTearDown(settings.dispose);
+    final channel = Channel(
+      playlistId: 1,
+      name: 'CCTV5',
+      url: 'https://example.com/live.m3u8',
+    );
+    bool? watchLive;
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider<EpgProvider>.value(value: guide),
+        ChangeNotifierProvider<SettingsProvider>.value(value: settings),
+      ],
+      child: MaterialApp(
+        localizationsDelegates: const [AppStrings.delegate],
+        onGenerateRoute: AppRouter.generateRoute,
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () async {
+                watchLive = await Navigator.of(context).pushNamed<dynamic>(
+                  AppRouter.epg,
+                  arguments: {'channel': channel, 'fromPlayer': true},
+                );
+              },
+              child: const Text('Open guide'),
+            ),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('Open guide'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Watch live'));
+    await tester.pumpAndSettle();
+    expect(watchLive, isTrue);
+    expect(find.text('Open guide'), findsOneWidget);
+  });
 
   test('catchup attributes survive source merging and playlist export', () {
     const first = 'https://example.com/one.m3u8?auth=a%2Bb';

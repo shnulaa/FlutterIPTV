@@ -1684,7 +1684,7 @@ class _ChannelsScreenState extends State<ChannelsScreen> with ThrottledStateMixi
     }
   }
 
-  void _showChannelOptions(BuildContext context, dynamic channel) {
+  void _showChannelOptions(BuildContext context, Channel channel) {
     final favoritesProvider = context.read<FavoritesProvider>();
     final isFavorite = favoritesProvider.isFavorite(channel.id ?? 0);
 
@@ -1712,6 +1712,18 @@ class _ChannelsScreenState extends State<ChannelsScreen> with ThrottledStateMixi
               const SizedBox(height: 24),
 
               // Options
+              if (!PlatformDetector.isTV &&
+                  (PlatformDetector.isMobile || PlatformDetector.isWindows))
+                ListTile(
+                  leading: const Icon(Icons.calendar_today_outlined),
+                  title: Text(
+                      AppStrings.of(context)?.programmeGuide ?? 'TV guide'),
+                  onTap: () {
+                    Navigator.of(context)
+                      ..pop()
+                      ..pushNamed(AppRouter.epg, arguments: {'channel': channel});
+                  },
+                ),
               ListTile(
                 leading: Icon(
                   isFavorite ? Icons.favorite : Icons.favorite_border,
