@@ -374,10 +374,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
         : await ServiceLocator.watchHistory.getWatchHistory(playlistId, limit: 20);
     if (!mounted || request != _historyRequest) return;
     if (history.isEmpty && _watchHistoryChannels.isEmpty) return;
+
+    // 与内存频道缓存对齐，确保备用台标、多源和回看配置与首页其他行完全一致
+    final cachedById = <int, Channel>{
+      for (final ch in _observedChannels.channels)
+        if (ch.id != null) ch.id!: ch,
+    };
+    final hydrated = history.map((ch) {
+      final cached = ch.id != null ? cachedById[ch.id!] : null;
+      if (cached == null) return ch;
+      if ((ch.fallbackLogoUrl == null || ch.fallbackLogoUrl!.isEmpty) &&
+          cached.fallbackLogoUrl != null &&
+          cached.fallbackLogoUrl!.isNotEmpty) {
+        ch.fallbackLogoUrl = cached.fallbackLogoUrl;
+      }
+      return cached;
+    }).toList();
+
     throttledSetState(() {
       if (request == _historyRequest &&
           playlistId == _observedPlaylists.activePlaylist?.id) {
-        _watchHistoryChannels = history;
+        _watchHistoryChannels = hydrated;
       }
     });
   }

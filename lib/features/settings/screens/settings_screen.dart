@@ -2366,47 +2366,56 @@ class _SettingsScreenState extends State<SettingsScreen> {
     showDialog(
       context: context,
       builder: (dialogContext) {
-        return AlertDialog(
-          backgroundColor: AppTheme.getSurfaceColor(context),
-          shape: style['shape'],
-          contentPadding: style['contentPadding'],
-          titlePadding: style['titlePadding'],
-          title: Text(
-            AppStrings.of(context)?.theme ?? 'Theme',
-            style: TextStyle(
-              color: AppTheme.getTextPrimary(context),
-              fontSize: style['titleFontSize'],
-            ),
-          ),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: options.map((mode) {
-                return RadioListTile<String>(
-                  title: Text(
-                    _getThemeModeLabel(context, mode),
-                    style: TextStyle(
-                      color: AppTheme.getTextPrimary(context),
-                      fontSize: style['itemFontSize'],
-                    ),
+        return Consumer<SettingsProvider>(
+          builder: (innerContext, currentSettings, _) {
+            return AlertDialog(
+              backgroundColor: AppTheme.getSurfaceColor(innerContext),
+              shape: style['shape'],
+              contentPadding: style['contentPadding'],
+              titlePadding: style['titlePadding'],
+              title: Text(
+                AppStrings.of(innerContext)?.theme ?? 'Theme',
+                style: TextStyle(
+                  color: AppTheme.getTextPrimary(innerContext),
+                  fontSize: style['titleFontSize'],
+                ),
+              ),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: options.map((mode) {
+                    return RadioListTile<String>(
+                      title: Text(
+                        _getThemeModeLabel(innerContext, mode),
+                        style: TextStyle(
+                          color: AppTheme.getTextPrimary(innerContext),
+                          fontSize: style['itemFontSize'],
+                        ),
+                      ),
+                      value: mode,
+                      groupValue: currentSettings.themeMode,
+                      onChanged: (value) {
+                        if (value != null) {
+                          currentSettings.setThemeMode(value);
+                        }
+                      },
+                      activeColor: AppTheme.getPrimaryColor(innerContext),
+                      contentPadding: style['itemPadding'],
+                      visualDensity: style['visualDensity'],
+                    );
+                  }).toList(),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: Text(
+                    MaterialLocalizations.of(innerContext).closeButtonLabel,
                   ),
-                  value: mode,
-                  groupValue: settings.themeMode,
-                  onChanged: (value) {
-                    if (value != null) {
-                      settings.setThemeMode(value);
-                      Navigator.pop(dialogContext);
-                      final strings = AppStrings.of(context);
-                      _showSuccess(context, (strings?.themeChangedMessage ?? 'Theme changed: {theme}').replaceFirst('{theme}', _getThemeModeLabel(context, value)));
-                    }
-                  },
-                  activeColor: AppTheme.getPrimaryColor(dialogContext),
-                  contentPadding: style['itemPadding'],
-                  visualDensity: style['visualDensity'],
-                );
-              }).toList(),
-            ),
-          ),
+                ),
+              ],
+            );
+          },
         );
       },
     );

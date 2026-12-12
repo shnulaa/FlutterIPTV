@@ -19,13 +19,13 @@ void main() {
     const dark = ColorSchemeManager.darkSchemes;
     const light = ColorSchemeManager.lightSchemes;
 
-    expect(dark, hasLength(11));
-    expect(light, hasLength(11));
+    expect(dark, hasLength(18));
+    expect(light, hasLength(18));
     expect(
-        {...dark.map((s) => s.id), ...light.map((s) => s.id)}, hasLength(22));
+        {...dark.map((s) => s.id), ...light.map((s) => s.id)}, hasLength(36));
 
     final newSkins = [...dark, ...light].where((s) => s.surfaceColor != null);
-    expect(newSkins, hasLength(10));
+    expect(newSkins, hasLength(24));
     for (final skin in newSkins) {
       final theme = dark.contains(skin)
           ? AppThemeDynamic.getDarkTheme(skin.id)
@@ -130,6 +130,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(settings.darkColorScheme, 'cinema');
     expect(ServiceLocator.prefs.getString('dark_color_scheme'), 'cinema');
+    // Dialog remains open so users can continue trying other themes
+    expect(find.byType(ColorSchemeDialog), findsOneWidget);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ColorSchemeDialog), findsNothing);
 
     PlatformDetector.setTVMode(false);
     await tester.binding.setSurfaceSize(const Size(360, 640));
@@ -149,13 +154,13 @@ void main() {
     expect(settings.themeMode, 'light');
     expect(ServiceLocator.prefs.getString('light_color_scheme'), 'mint');
     expect(ServiceLocator.prefs.getString('theme_mode'), 'light');
+    // Dialog remains open after picking Mint so user can switch directly to Dark & Custom picker
+    expect(find.byType(ColorSchemeDialog), findsOneWidget);
     final theme = Theme.of(tester.element(find.text('Open picker')));
     expect(theme.brightness, Brightness.light);
     expect(theme.scaffoldBackgroundColor,
         AppThemeDynamic.getLightTheme('mint').scaffoldBackgroundColor);
 
-    await tester.tap(find.text('Open picker'));
-    await tester.pumpAndSettle();
     await tester.tap(find.text('Dark'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Custom Color Picker'));
@@ -166,11 +171,26 @@ void main() {
     );
     await tester.tap(swatches.first);
     await tester.pumpAndSettle();
-    expect(find.byType(Dialog), findsNothing);
+    // Custom color picker remains open so users can keep trying colors live
+    expect(find.byType(Dialog), findsNWidgets(2));
     expect(ServiceLocator.prefs.getString('theme_mode'), 'dark');
     expect(
         ServiceLocator.prefs.getString('dark_color_scheme'), 'custom_fff8bbd0');
     expect(ServiceLocator.prefs.getString('light_color_scheme'), 'mint');
+
+    // User can tap a second swatch without reopening the dialog
+    await tester.tap(swatches.at(1));
+    await tester.pumpAndSettle();
+    expect(
+        ServiceLocator.prefs.getString('dark_color_scheme'), 'custom_fff48fb1');
+
+    // Closing custom picker returns to ColorSchemeDialog, then closing dismisses all dialogs
+    await tester.tap(find.text('Close').last);
+    await tester.pumpAndSettle();
+    expect(find.byType(ColorSchemeDialog), findsOneWidget);
+    await tester.tap(find.text('Close').last);
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

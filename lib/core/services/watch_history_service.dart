@@ -53,20 +53,9 @@ class WatchHistoryService {
         LIMIT ?
       ''', [playlistId, playlistId, limit]);
 
-      return result.map((row) {
-        return Channel(
-          id: row['id'] as int,
-          name: row['name'] as String,
-          url: row['url'] as String,
-          logoUrl: row['logo_url'] as String?,
-          groupName: row['group_name'] as String?,
-          epgId: row['epg_id'] as String?,
-          sources: _parseSources(row['sources'] as String?),
-          playlistId: row['playlist_id'] as int,
-          isActive: (row['is_active'] as int) == 1,
-          createdAt: DateTime.fromMillisecondsSinceEpoch(row['created_at'] as int),
-        );
-      }).toList();
+      final channels = result.map(Channel.fromMap).toList();
+      await _hydrateFallbackLogos(channels);
+      return channels;
     } catch (e, stackTrace) {
       ServiceLocator.log.e('获取观看记录失败: $e\n$stackTrace', tag: 'WatchHistoryService');
       return [];
@@ -86,23 +75,31 @@ class WatchHistoryService {
         LIMIT ?
       ''', [limit]);
 
-      return result.map((row) {
-        return Channel(
-          id: row['id'] as int,
-          name: row['name'] as String,
-          url: row['url'] as String,
-          logoUrl: row['logo_url'] as String?,
-          groupName: row['group_name'] as String?,
-          epgId: row['epg_id'] as String?,
-          sources: _parseSources(row['sources'] as String?),
-          playlistId: row['playlist_id'] as int,
-          isActive: (row['is_active'] as int) == 1,
-          createdAt: DateTime.fromMillisecondsSinceEpoch(row['created_at'] as int),
-        );
-      }).toList();
+      final channels = result.map(Channel.fromMap).toList();
+      await _hydrateFallbackLogos(channels);
+      return channels;
     } catch (e) {
       ServiceLocator.log.e('获取所有观看记录失败: $e');
       return [];
+    }
+  }
+
+  Future<void> _hydrateFallbackLogos(List<Channel> channels) async {
+    final missing = channels
+        .where((c) => c.fallbackLogoUrl == null || c.fallbackLogoUrl!.isEmpty)
+        .toList();
+    if (missing.isEmpty) return;
+    try {
+      final logos = await ServiceLocator.channelLogo
+          .findLogoUrlsBulk(missing.map((c) => c.name).toList());
+      for (final channel in missing) {
+        final found = logos[channel.name];
+        if (found != null && found.isNotEmpty) {
+          channel.fallbackLogoUrl = found;
+        }
+      }
+    } catch (e) {
+      ServiceLocator.log.d('填充观看记录备用台标失败: $e', tag: 'WatchHistoryService');
     }
   }
 
@@ -286,17 +283,6 @@ class WatchHistoryService {
       }
     } catch (e) {
       ServiceLocator.log.e('清理观看记录失败: $e', tag: 'WatchHistoryService');
-    }
-  }
-
-  /// 解析多源字符串
-  List<String> _parseSources(String? sourcesStr) {
-    if (sourcesStr == null || sourcesStr.isEmpty) return [];
-    try {
-      // 假设sources是用逗号分隔的字符串
-      return sourcesStr.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
-    } catch (e) {
-      return [];
     }
   }
 }

@@ -401,6 +401,20 @@ class _ChannelLogoWidgetState extends State<ChannelLogoWidget> with ThrottledSta
     return (logicalSize * 2).round().clamp(48, 240);
   }
 
+  String? _resolveFallbackLogoUrl() {
+    final direct = widget.channel.fallbackLogoUrl;
+    if (direct != null && direct.isNotEmpty) return direct;
+    try {
+      final cached =
+          ServiceLocator.channelLogo.findCachedLogoUrl(widget.channel.name);
+      if (cached != null && cached.isNotEmpty) {
+        widget.channel.fallbackLogoUrl = cached;
+        return cached;
+      }
+    } catch (_) {}
+    return null;
+  }
+
   Widget _buildLogo(String? logoUrl, {bool isM3uLogo = false}) {
     if (logoUrl == null || logoUrl.isEmpty) {
       return _buildPlaceholder();
@@ -436,6 +450,10 @@ class _ChannelLogoWidgetState extends State<ChannelLogoWidget> with ThrottledSta
         if (isM3uLogo) {
           _onM3uLogoError();
           ServiceLocator.log.d('[ChannelLogo] M3U台标失败，标记失败状态 - ${widget.channel.name}');
+          final fallbackUrl = _resolveFallbackLogoUrl();
+          if (fallbackUrl != null && fallbackUrl != logoUrl) {
+            return _buildLogo(fallbackUrl, isM3uLogo: false);
+          }
         }
         return _buildPlaceholder();
       },
@@ -492,10 +510,9 @@ class _ChannelLogoWidgetState extends State<ChannelLogoWidget> with ThrottledSta
           urlToLoad = widget.channel.logoUrl;
           isM3u = true;
         }
-        // 优先级2: 预先计算好的备用台标
-        else if (widget.channel.fallbackLogoUrl != null &&
-            widget.channel.fallbackLogoUrl!.isNotEmpty) {
-          urlToLoad = widget.channel.fallbackLogoUrl;
+        // 优先级2: 预先计算好的备用台标（或实时从本地台标缓存查找）
+        else {
+          urlToLoad = _resolveFallbackLogoUrl();
         }
 
         if (urlToLoad != null) {

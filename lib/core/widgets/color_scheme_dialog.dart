@@ -133,20 +133,34 @@ class _ColorSchemeDialogState extends State<ColorSchemeDialog> {
               ),
             ),
             const SizedBox(height: 12),
-            OutlinedButton.icon(
-              autofocus: activeId.startsWith('custom_'),
-              onPressed: () async {
-                final applied = await showDialog<bool>(
-                  context: context,
-                  builder: (context) => CustomColorPickerDialog(
-                    brightness: brightness,
-                    switchMode: brightness != theme.brightness,
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    autofocus: activeId.startsWith('custom_'),
+                    onPressed: () async {
+                      await showDialog<bool>(
+                        context: context,
+                        builder: (context) => CustomColorPickerDialog(
+                          brightness: brightness,
+                          switchMode: brightness != theme.brightness,
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.palette_outlined),
+                    label: Text(
+                      strings?.customColorPicker ?? 'Custom Color Picker',
+                    ),
                   ),
-                );
-                if (applied == true && context.mounted) Navigator.pop(context);
-              },
-              icon: const Icon(Icons.palette_outlined),
-              label: Text(strings?.customColorPicker ?? 'Custom Color Picker'),
+                ),
+                const SizedBox(width: 10),
+                FilledButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: Text(
+                    MaterialLocalizations.of(context).closeButtonLabel,
+                  ),
+                ),
+              ],
             ),
           ],
         ),
@@ -160,24 +174,10 @@ class _ColorSchemeDialogState extends State<ColorSchemeDialog> {
     ColorSchemeData scheme,
     Brightness brightness,
   ) {
-    final strings = AppStrings.of(context);
-    final name = AppStrings.themeLabel(context, scheme.nameKey, scheme.id);
-    final messenger = ScaffoldMessenger.of(context);
-
     settings.setThemeSkin(
       scheme.id,
       brightness,
       switchMode: brightness != Theme.of(context).brightness,
-    );
-
-    Navigator.pop(context);
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(
-          (strings?.colorSchemeChanged ?? 'Color scheme changed to: {scheme}')
-              .replaceFirst('{scheme}', name),
-        ),
-      ),
     );
   }
 }

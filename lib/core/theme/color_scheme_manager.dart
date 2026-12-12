@@ -22,6 +22,13 @@ class ColorSchemeManager {
     darkGraphite,
     darkCopper,
     darkHighContrast,
+    darkCyberpunk,
+    darkEmerald,
+    darkCrimson,
+    darkNord,
+    darkSakura,
+    darkObsidian,
+    darkStarlight,
   ];
   
   // ============ 明亮模式配色方案列表 ============
@@ -37,6 +44,13 @@ class ColorSchemeManager {
     lightGlacier,
     lightRose,
     lightHighContrast,
+    lightMatcha,
+    lightLavenderMist,
+    lightPeach,
+    lightParchment,
+    lightOceanBreeze,
+    lightCherryBlossom,
+    lightSlatePro,
   ];
   
   /// 根据 ID 获取黑暗模式配色方案
