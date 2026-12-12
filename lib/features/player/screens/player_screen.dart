@@ -93,6 +93,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   // Windows 全屏状态
   bool _isFullScreen = false;
   bool _mouseOver = false;
+  double? _sliderPreviewSeconds;
 
   // 检查是否处于分屏模式（使用本地状态）
   bool _isMultiScreenMode() {
@@ -545,8 +546,13 @@ class _PlayerScreenState extends State<PlayerScreen>
     }
 
     final playerProvider = context.read<PlayerProvider>();
+    _sliderPreviewSeconds = null;
     if (widget.isCatchup) {
-      playerProvider.playUrl(widget.channelUrl, name: widget.channelName);
+      playerProvider.playUrl(
+        widget.channelUrl,
+        name: widget.channelName,
+        isCatchup: true,
+      );
       return;
     }
     final channelProvider = context.read<ChannelProvider>();
@@ -2501,6 +2507,14 @@ class _PlayerScreenState extends State<PlayerScreen>
                     return const SizedBox.shrink();
                   }
 
+                  final maxSeconds = provider.duration.inSeconds
+                      .toDouble()
+                      .clamp(1.0, double.infinity);
+                  final displaySeconds = (_sliderPreviewSeconds ??
+                          provider.position.inSeconds.toDouble())
+                      .clamp(0.0, maxSeconds)
+                      .toDouble();
+
                   return Padding(
                     padding: const EdgeInsets.only(bottom: 12),
                     child: Column(
@@ -2520,13 +2534,18 @@ class _PlayerScreenState extends State<PlayerScreen>
                                 .withOpacity(0.3),
                           ),
                           child: Slider(
-                            value: provider.position.inSeconds.toDouble().clamp(
-                                0, provider.duration.inSeconds.toDouble()),
-                            max: provider.duration.inSeconds
-                                .toDouble()
-                                .clamp(1, double.infinity),
+                            value: displaySeconds,
+                            max: maxSeconds,
+                            onChangeStart: (_) {
+                              _hideControlsTimer?.cancel();
+                            },
                             onChanged: (value) {
-                              provider.seek(Duration(seconds: value.toInt()));
+                              setState(() => _sliderPreviewSeconds = value);
+                            },
+                            onChangeEnd: (value) {
+                              setState(() => _sliderPreviewSeconds = null);
+                              provider.seek(Duration(seconds: value.round()));
+                              _startHideControlsTimer();
                             },
                           ),
                         ),
@@ -2537,7 +2556,9 @@ class _PlayerScreenState extends State<PlayerScreen>
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
                               Text(
-                                _formatDuration(provider.position),
+                                _formatDuration(
+                                  Duration(seconds: displaySeconds.round()),
+                                ),
                                 style: const TextStyle(
                                     color: Color(0x99FFFFFF), fontSize: 10),
                               ),

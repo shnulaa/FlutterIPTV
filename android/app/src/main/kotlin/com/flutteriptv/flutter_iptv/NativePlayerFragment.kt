@@ -24,6 +24,7 @@ import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.VideoSize
@@ -416,6 +417,7 @@ class NativePlayerFragment : Fragment() {
     }
 
     private fun setupProgressBar() {
+        progressBar.max = 1000
         progressBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             private var wasPlaying = false
 
@@ -423,8 +425,9 @@ class NativePlayerFragment : Fragment() {
                 if (fromUser) {
                     val p = player ?: return
                     val duration = p.duration
-                    if (duration > 0) {
-                        progressCurrent.text = formatTime(duration * progress / 100)
+                    val max = (seekBar?.max ?: 1000).coerceAtLeast(1)
+                    if (duration != C.TIME_UNSET && duration > 0L) {
+                        progressCurrent.text = formatTime(duration * progress / max)
                     }
                 }
             }
@@ -438,12 +441,13 @@ class NativePlayerFragment : Fragment() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {
                 val p = player ?: return
                 val duration = p.duration
-                if (duration > 0) {
+                val max = (seekBar?.max ?: 1000).coerceAtLeast(1)
+                if (duration != C.TIME_UNSET && duration > 0L) {
                     val progress = seekBar?.progress ?: 0
-                    p.seekTo(duration * progress / 100)
-                    if (wasPlaying) p.play()
-                    startProgressUpdate()
+                    p.seekTo(duration * progress / max)
                 }
+                if (wasPlaying) p.play()
+                startProgressUpdate()
             }
         })
 
@@ -1821,6 +1825,7 @@ class NativePlayerFragment : Fragment() {
                                 cancelBufferingTimeout()
                                 hideLoading()
                                 updateStatus(if (!exoPlayer.isPlaying) "Paused" else if (isCatchup) "Replay" else "LIVE")
+                                updateProgressBarVisibility()
                                 startFpsCalculation()
                             }
                             Player.STATE_ENDED -> {
@@ -1855,6 +1860,10 @@ class NativePlayerFragment : Fragment() {
                             cancelStabilityConfirmation()
                             updateStatus("Paused")
                         }
+                    }
+
+                    override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                        updateProgressBarVisibility()
                     }
 
                     override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -1938,12 +1947,23 @@ class NativePlayerFragment : Fragment() {
     }
 
     private fun isCurrentChannelSeekable(): Boolean {
-        if (isStandalonePlayback) return true
-        if (currentIndex in channelIsSeekable.indices && channelIsSeekable[currentIndex]) {
-            return true
+        if (isDlnaMode) return true
+        val p = player
+        if (p != null && !p.currentTimeline.isEmpty && p.playbackState != Player.STATE_IDLE) {
+            val duration = p.duration
+            val hasFiniteDuration =
+                duration != C.TIME_UNSET && duration > 0L && duration <= 86_400_000L
+            val isLiveOrDynamic = p.isCurrentMediaItemLive || p.isCurrentMediaItemDynamic
+            if (isLiveOrDynamic) {
+                return isCatchup &&
+                    p.isCurrentMediaItemSeekable &&
+                    hasFiniteDuration &&
+                    duration >= 60_000L
+            }
+            return p.isCurrentMediaItemSeekable && hasFiniteDuration
         }
-        val p = player ?: return false
-        return !p.isCurrentMediaItemLive && p.isCurrentMediaItemSeekable && p.duration > 0L
+        if (isCatchup) return true
+        return currentIndex in channelIsSeekable.indices && channelIsSeekable[currentIndex]
     }
 
     private fun scheduleStabilityConfirmation(verificationId: Long) {
@@ -2818,14 +2838,7 @@ class NativePlayerFragment : Fragment() {
         val shouldShow = when (progressBarMode) {
             "never" -> false
             "always" -> true
-            else -> {
-                val currentIsSeekable = if (currentIndex in channelIsSeekable.indices) {
-                    channelIsSeekable[currentIndex]
-                } else {
-                    false
-                }
-                currentIsSeekable
-            }
+            else -> isCurrentChannelSeekable()
         }
 
         if (shouldShow) {
@@ -2841,10 +2854,11 @@ class NativePlayerFragment : Fragment() {
 
     private fun updateProgress() {
         val p = player ?: return
-        val position = p.currentPosition
+        val position = p.currentPosition.coerceAtLeast(0L)
         val duration = p.duration
-        if (duration > 0) {
-            progressBar.progress = (position * 100 / duration).toInt().coerceIn(0, 100)
+        if (duration != C.TIME_UNSET && duration > 0L) {
+            val max = progressBar.max.coerceAtLeast(1)
+            progressBar.progress = (position * max / duration).toInt().coerceIn(0, max)
             progressCurrent.text = formatTime(position)
             progressDuration.text = formatTime(duration)
         }

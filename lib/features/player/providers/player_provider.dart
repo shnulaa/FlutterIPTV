@@ -10,6 +10,7 @@ import '../../../core/platform/platform_detector.dart';
 import '../../../core/services/service_locator.dart';
 import '../../../core/services/channel_test_service.dart';
 import '../../../core/services/log_service.dart';
+import '../../../core/utils/stream_seekability_detector.dart';
 import '../../settings/providers/settings_provider.dart';
 
 enum PlayerState {
@@ -72,6 +73,8 @@ class PlayerProvider extends ChangeNotifier {
   String _videoOutput = 'auto';
   String _vo = 'unknown';
   String _configuredVo = 'auto';
+  bool _isCatchupPlayback = false;
+  final StreamSeekabilityTracker _seekability = StreamSeekabilityTracker();
 
   // On Android TV, we use native player via Activity, so don't init any Flutter player
   // On Android phone/tablet and other platforms, use media_kit
@@ -106,38 +109,11 @@ class PlayerProvider extends ChangeNotifier {
   }
 
   /// Check if current content is seekable (VOD or replay)
-  bool get isSeekable {
-    // 1. 检查直播类型（如果明确是直播，不可拖动）
-    if (_currentChannel?.isLive == true) return false;
-
-    // 2. 检查直播类型（如果是点播或回放，可拖动）
-    if (_currentChannel?.isSeekable == true) {
-      // 但还需要检查 duration 是否有效
-      if (_duration.inSeconds > 0 && _duration.inSeconds <= 86400) {
-        return true;
-      }
-    }
-
-    // 3. 检查 duration（点播内容有明确时长）
-    // 直播流通常 duration 为 0 或超大值
-    if (_duration.inSeconds > 0 && _duration.inSeconds <= 86400) {
-      // 有效时长（1秒到24小时），但要排除直播流
-      if (_currentChannel?.isLive != true) {
-        return true;
-      }
-    }
-
-    // 4. 默认不可拖动（安全起见）
-    return false;
-  }
+  bool get isSeekable => _seekability.isSeekable;
 
   /// Check if should show progress bar based on settings and content
-  bool shouldShowProgressBar(String progressBarMode) {
-    if (progressBarMode == 'never') return false;
-    if (progressBarMode == 'always') return _duration.inSeconds > 0;
-    // auto mode: only show for seekable content
-    return isSeekable && _duration.inSeconds > 0;
-  }
+  bool shouldShowProgressBar(String progressBarMode) =>
+      _seekability.shouldShowProgressBar(progressBarMode);
 
   /// Check if current content is live stream
   bool get isLiveStream => !isSeekable;
@@ -489,8 +465,13 @@ class PlayerProvider extends ChangeNotifier {
     player.stream.duration.listen((duration) {
       if (!acceptsEvents() || duration == _duration) return;
       _duration = duration;
+      _seekability.onDurationChanged(duration);
+      if (duration > Duration.zero && _seekability.mpvSeekable == null) {
+        unawaited(_refreshMpvSeekability(player, _playbackRequest));
+      }
       notifyListeners();
     });
+    unawaited(_observeMpvSeekability(player, acceptsEvents));
     player.stream.tracks.listen((tracks) {
       if (!acceptsEvents()) return;
       final previousCodec = _videoCodec;
@@ -526,6 +507,51 @@ class PlayerProvider extends ChangeNotifier {
         notifyListeners();
       }
     });
+  }
+
+  Future<void> _observeMpvSeekability(
+    Player player,
+    bool Function() acceptsEvents,
+  ) async {
+    final platform = player.platform;
+    if (platform is! NativePlayer) return;
+    try {
+      await platform.observeProperty('seekable', (value) async {
+        if (!acceptsEvents()) return;
+        if (_seekability.onMpvSeekableChanged(
+          StreamSeekabilityDetector.parseMpvBool(value),
+        )) {
+          notifyListeners();
+        }
+      });
+    } catch (_) {}
+    try {
+      await platform.observeProperty('partially-seekable', (value) async {
+        if (!acceptsEvents()) return;
+        if (_seekability.onMpvPartiallySeekableChanged(
+          StreamSeekabilityDetector.parseMpvBool(value),
+        )) {
+          notifyListeners();
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _refreshMpvSeekability(Player player, int request) async {
+    final platform = player.platform;
+    if (platform is! NativePlayer) return;
+    try {
+      final seekableRaw = await platform.getProperty('seekable');
+      final partialRaw = await platform.getProperty('partially-seekable');
+      if (!_isCurrent(request) || !identical(_mediaKitPlayer, player)) return;
+      final c1 = _seekability.onMpvSeekableChanged(
+        StreamSeekabilityDetector.parseMpvBool(seekableRaw),
+      );
+      final c2 = _seekability.onMpvPartiallySeekableChanged(
+        StreamSeekabilityDetector.parseMpvBool(partialRaw),
+      );
+      if (c1 || c2) notifyListeners();
+    } catch (_) {}
   }
 
   bool _syncPlayerState(Player player) {
@@ -757,8 +783,14 @@ class PlayerProvider extends ChangeNotifier {
       if (!canOpen()) return false;
 
       _streamRequest = request;
+      _seekability.reset(
+        channel: _currentChannel,
+        url: realUrl,
+        isCatchup: _isCatchupPlayback,
+      );
       await player.open(_createMedia(realUrl));
       if (!canOpen()) return false;
+      unawaited(_refreshMpvSeekability(player, request));
 
       if (_playbackSpeed != player.state.rate) {
         await player.setRate(_playbackSpeed);
@@ -778,8 +810,10 @@ class PlayerProvider extends ChangeNotifier {
       {bool preserveCurrentSource = false}) async {
     final request = _beginPlayback();
     _currentChannel = channel;
+    _isCatchupPlayback = false;
     _requestedUrl = null;
     _retryCount = 0;
+    _seekability.reset(channel: channel);
     loadVolumeSettings();
     notifyListeners();
     if (!_isCurrent(request)) return;
@@ -854,12 +888,18 @@ class PlayerProvider extends ChangeNotifier {
     );
   }
 
-  Future<void> playUrl(String url, {String? name}) async {
+  Future<void> playUrl(
+    String url, {
+    String? name,
+    bool isCatchup = false,
+  }) async {
     if (_useNativePlayer) return;
     final request = _beginPlayback();
     _currentChannel = null;
+    _isCatchupPlayback = isCatchup;
     _requestedUrl = url;
     _retryCount = 0;
+    _seekability.reset(url: url, isCatchup: isCatchup);
     loadVolumeSettings();
     notifyListeners();
     await _openForRequest(request, url);
@@ -871,7 +911,7 @@ class PlayerProvider extends ChangeNotifier {
     if (channel != null) {
       await playChannel(channel, preserveCurrentSource: true);
     } else if (url != null) {
-      await playUrl(url);
+      await playUrl(url, isCatchup: _isCatchupPlayback);
     }
   }
 
@@ -895,7 +935,9 @@ class PlayerProvider extends ChangeNotifier {
     _retryCount = 0;
     _state = PlayerState.idle;
     _currentChannel = null;
+    _isCatchupPlayback = false;
     _requestedUrl = null;
+    _seekability.reset();
     if (!silent) notifyListeners();
     await _pendingStop;
   }

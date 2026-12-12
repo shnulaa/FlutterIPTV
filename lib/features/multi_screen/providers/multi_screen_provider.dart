@@ -7,6 +7,7 @@ import 'dart:math' as math;
 
 import '../../../core/models/channel.dart';
 import '../../../core/services/service_locator.dart';
+import '../../../core/utils/stream_seekability_detector.dart';
 import '../../settings/providers/settings_provider.dart';
 
 /// 单个屏幕的播放器状态
@@ -21,6 +22,7 @@ class ScreenPlayerState {
   bool softwareFallbackAttempted = false;
   Duration position = Duration.zero;
   Duration duration = Duration.zero;
+  final StreamSeekabilityTracker seekability = StreamSeekabilityTracker();
   int _playRequest = 0;
   int? _openingRequest;
   int? _recoveringRequest;
@@ -38,6 +40,7 @@ class ScreenPlayerState {
   void _resetMediaInfo() {
     position = Duration.zero;
     duration = Duration.zero;
+    seekability.reset(channel: channel);
     videoWidth = 0;
     videoHeight = 0;
     bitrate = 0;
@@ -284,10 +287,12 @@ class MultiScreenProvider extends ChangeNotifier {
           _createPlayerForScreen(index, useSoftwareDecoding: useSoftwareDecoding);
       _applyVolumeToScreen(index);
       screen._openingRequest = request;
+      screen.seekability.reset(channel: channel, url: resolvedUrl);
       final userAgent =
           ServiceLocator.settings?.userAgent ?? SettingsProvider.defaultUserAgent;
       await player.open(Media(resolvedUrl, httpHeaders: {'User-Agent': userAgent}));
       if (!_isCurrent(index, screen, request)) return;
+      unawaited(_refreshScreenMpvSeekability(index, screen, player, request));
 
       _applyVolumeToScreen(index);
       screen.isLoading = player.state.buffering;
@@ -333,8 +338,14 @@ class MultiScreenProvider extends ChangeNotifier {
     player.stream.duration.listen((duration) {
       if (!isCurrentPlayer()) return;
       screen.duration = duration;
-      if (index == _activeScreenIndex) notifyListeners();
+      final changed = screen.seekability.onDurationChanged(duration);
+      if (duration > Duration.zero && screen.seekability.mpvSeekable == null) {
+        unawaited(_refreshScreenMpvSeekability(
+            index, screen, player, screen._playRequest));
+      }
+      if (changed || index == _activeScreenIndex) notifyListeners();
     });
+    unawaited(_observeScreenMpvSeekability(screen, player, isCurrentPlayer));
     player.stream.error.listen((error) {
       if (error.isEmpty || !isCurrentPlayer()) return;
       unawaited(_recoverPlayback(index, screen, screen._playRequest, error));
@@ -344,6 +355,59 @@ class MultiScreenProvider extends ChangeNotifier {
       screen.isLoading = buffering;
       notifyListeners();
     });
+  }
+
+  Future<void> _observeScreenMpvSeekability(
+    ScreenPlayerState screen,
+    Player player,
+    bool Function() isCurrentPlayer,
+  ) async {
+    final platform = player.platform;
+    if (platform is! NativePlayer) return;
+    try {
+      await platform.observeProperty('seekable', (value) async {
+        if (!isCurrentPlayer()) return;
+        if (screen.seekability.onMpvSeekableChanged(
+          StreamSeekabilityDetector.parseMpvBool(value),
+        )) {
+          notifyListeners();
+        }
+      });
+    } catch (_) {}
+    try {
+      await platform.observeProperty('partially-seekable', (value) async {
+        if (!isCurrentPlayer()) return;
+        if (screen.seekability.onMpvPartiallySeekableChanged(
+          StreamSeekabilityDetector.parseMpvBool(value),
+        )) {
+          notifyListeners();
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _refreshScreenMpvSeekability(
+    int index,
+    ScreenPlayerState screen,
+    Player player,
+    int request,
+  ) async {
+    final platform = player.platform;
+    if (platform is! NativePlayer) return;
+    try {
+      final seekableRaw = await platform.getProperty('seekable');
+      final partialRaw = await platform.getProperty('partially-seekable');
+      if (!_isCurrent(index, screen, request) || !identical(screen.player, player)) {
+        return;
+      }
+      final c1 = screen.seekability.onMpvSeekableChanged(
+        StreamSeekabilityDetector.parseMpvBool(seekableRaw),
+      );
+      final c2 = screen.seekability.onMpvPartiallySeekableChanged(
+        StreamSeekabilityDetector.parseMpvBool(partialRaw),
+      );
+      if (c1 || c2) notifyListeners();
+    } catch (_) {}
   }
 
   void _recordHistoryIfReady(ScreenPlayerState screen) {
@@ -584,15 +648,16 @@ class MultiScreenProvider extends ChangeNotifier {
           ? expected.id == candidate.id
           : expected.name == candidate.name && expected.url == candidate.url);
 
-  bool shouldShowProgressBarForActiveScreen(String progressBarMode) {
-    final screen = activeScreen;
-    final durationSeconds = screen.duration.inSeconds;
-    if (progressBarMode == 'never') return false;
-    if (progressBarMode == 'always') return durationSeconds > 0;
-    return screen.channel?.isSeekable == true &&
-        durationSeconds > 0 &&
-        durationSeconds <= 86400;
+  bool shouldShowProgressBarForScreen(
+    ScreenPlayerState screen,
+    String progressBarMode,
+  ) {
+    if (screen.channel == null) return false;
+    return screen.seekability.shouldShowProgressBar(progressBarMode);
   }
+
+  bool shouldShowProgressBarForActiveScreen(String progressBarMode) =>
+      shouldShowProgressBarForScreen(activeScreen, progressBarMode);
 
   void seekActiveScreen(Duration position) {
     final screen = activeScreen;

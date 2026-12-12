@@ -258,12 +258,10 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
     if (channel == null) return const SizedBox.shrink();
 
     final durationSeconds = screen.duration.inSeconds;
-    final showProgress = settings.progressBarMode != 'never' &&
-        ((settings.progressBarMode == 'always' && durationSeconds > 0) ||
-            (settings.progressBarMode == 'auto' &&
-                channel.isSeekable &&
-                durationSeconds > 0 &&
-                durationSeconds <= 86400));
+    final showProgress = multiScreenProvider.shouldShowProgressBarForScreen(
+      screen,
+      settings.progressBarMode,
+    );
     final maxDuration = durationSeconds > 0 ? durationSeconds.toDouble() : 1.0;
     final player = screen.player;
     final preview = _seekPreviews[index];
