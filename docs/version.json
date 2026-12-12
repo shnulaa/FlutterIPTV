@@ -1,23 +1,23 @@
 {
-  "version": "1.5.42",
-  "build": 202,
+  "version": "1.5.43",
+  "build": 203,
   "releaseDate": "2026-12-12",
   "assets": {
-    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.42/flutteriptv-Windows-x64-Setup.exe",
+    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.43/flutteriptv-Windows-x64-Setup.exe",
     "android_mobile": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.42/flutteriptv-Android-Mobile-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.42/flutteriptv-Android-Mobile-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.42/flutteriptv-Android-Mobile-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.43/flutteriptv-Android-Mobile-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.43/flutteriptv-Android-Mobile-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.43/flutteriptv-Android-Mobile-x86_64.apk"
     },
     "android_tv": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.42/flutteriptv-AndroidTV-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.42/flutteriptv-AndroidTV-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.42/flutteriptv-AndroidTV-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.43/flutteriptv-AndroidTV-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.43/flutteriptv-AndroidTV-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.43/flutteriptv-AndroidTV-x86_64.apk"
     }
   },
   "changelog": {
-    "zh": "- 设置中新增「GitHub 镜像代理」选项（默认 gh-proxy.org，内置多个实测可用国内镜像并支持自定义），修复 Windows 在线更新检查与下载报错（HttpException），支持多镜像自动回退。\n- 优化回看校验与模板解析：支持 MPEG-TS/FLV/MP4 直出流、无 PROGRAM-DATE-TIME/ENDLIST 的滑动窗口与从头看 HLS、RTSP 回看及更丰富的 catchup 占位符与模式，避免误杀可用回看源。\n- 全面优化电视台名称与 EPG 匹配规则：修复 CCTV4K/8K 冲突、CCTV4 亚洲/欧洲/美洲覆盖、纯数字 tvg-id 串台及凤凰卫视/BRTV/NewTV/繁简体等匹配问题。\n- 默认 EPG 切换为国内 Gitee 高速 7 天回看源（erw.xml.gz），加载速度大幅提升。",
-    "en": "- Added configurable GitHub Mirror Proxy in Settings (default gh-proxy.org with multiple verified mirrors and custom URL support) and fixed Windows online update HttpException with automatic multi-mirror failover.\n- Relaxed and improved catchup archive validation and template parsing: supports direct MPEG-TS/FLV/MP4 streams, sliding-window/start-over HLS without PROGRAM-DATE-TIME/ENDLIST, RTSP catchup, and extended catchup modes/placeholders.\n- Overhauled TV channel name to EPG matching: fixes CCTV4K/8K collisions, CCTV4 regional overwrites, numeric tvg-id cross-channel mismatches, and adds Traditional/Simplified Chinese, BRTV, Phoenix TV, NewTV, and common alias normalization.\n- Switched default EPG source to domestic Gitee erw.xml.gz (7-day catchup) for faster, more reliable loading."
+    "zh": "- 全端优化进度条自动检测：结合 RTSP/HTTP-FLV/点播 URL 特征、libmpv seekable/partially-seekable 属性、动态直播窗口漂移检测及 Android TV ExoPlayer 实时 Timeline，大幅提升直播与点播/回看判定准确度并优化拖动体验。\n- 修复开启「首页显示观看记录」后观看记录卡片台标不显示的问题，补全备用本地台标与多源/回看信息。\n- 主题皮肤扩充至 36 套（新增 7 套暗色与 7 套亮色全表面主题），自定义颜色选择器扩充至 80 色全色系并新增 HSL 精细调色滑块与 HEX 色值输入。\n- 主题模式、主题皮肤与自定义颜色选择器切换时不再自动关闭弹窗，支持连续点击实时预览对比。",
+    "en": "- Improved automatic progress bar detection across Windows, Mobile, Multi-Screen, and Android TV using URL/protocol classification, libmpv seekable/partially-seekable properties, dynamic live-window drift detection, and ExoPlayer runtime timeline metadata, plus smoother seek dragging.\n- Fixed missing channel logos in home screen Watch History cards by preserving fallback logos, multi-source URLs, and catchup metadata.\n- Expanded theme skins to 36 (7 new dark + 7 new light full-surface themes) and upgraded the Custom Color Picker with an 80-color palette, HSL sliders, and HEX input.\n- Theme mode, theme skins, and custom color picker dialogs now stay open for instant live preview while trying multiple options."
   },
   "minVersion": "1.0.0"
 }
