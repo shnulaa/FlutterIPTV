@@ -1,23 +1,23 @@
 {
-  "version": "1.5.44",
-  "build": 204,
+  "version": "1.5.45",
+  "build": 205,
   "releaseDate": "2026-12-12",
   "assets": {
-    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.44/flutteriptv-Windows-x64-Setup.exe",
+    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.45/flutteriptv-Windows-x64-Setup.exe",
     "android_mobile": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.44/flutteriptv-Android-Mobile-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.44/flutteriptv-Android-Mobile-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.44/flutteriptv-Android-Mobile-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.45/flutteriptv-Android-Mobile-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.45/flutteriptv-Android-Mobile-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.45/flutteriptv-Android-Mobile-x86_64.apk"
     },
     "android_tv": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.44/flutteriptv-AndroidTV-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.44/flutteriptv-AndroidTV-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.44/flutteriptv-AndroidTV-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.45/flutteriptv-AndroidTV-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.45/flutteriptv-AndroidTV-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.45/flutteriptv-AndroidTV-x86_64.apk"
     }
   },
   "changelog": {
-    "zh": "- 新增全端「音量平衡（音量标准化）」：设置页开启后，Windows / 手机端通过 libmpv dynaudnorm、Android TV 通过 ExoPlayer 自定义实时 PCM AGC + 软限幅处理器自动拉平不同频道间的响度差异。\n- Windows / 手机端播放器设置弹窗及分屏控制栏新增「音轨选择」，支持实时试听切换并展示编码、声道、采样率与码率信息。\n- 全端（Windows / 手机 / TV）新增异常默认音轨自动优选与解码异常回退：自动避开如 CCTV-8K 中被误识别的 av3a/低码率 MP3 破音音轨并优先切换至健康 AAC 音轨，切台自动重置音轨防止无声。\n- 全端优化进度条自动检测、修复首页观看记录台标不显示，扩充主题皮肤至 36 套与自定义 80 色/HSL/HEX 取色器，支持连续预览不关闭弹窗。",
-    "en": "- Added cross-platform Volume Normalization (loudness balancing) toggle in Settings: uses libmpv dynaudnorm on Windows/Mobile and a custom real-time PCM AGC + soft-limiter AudioProcessor in ExoPlayer on Android TV.\n- Added Audio Track selector to the Windows/Mobile player settings sheet and split-screen controls, displaying codec, channels, sample rate, and bitrate with live switching.\n- Added automatic unhealthy audio track avoidance and decode-error fallback across all platforms (auto-switching away from misprobed av3a/low-rate MP3 tracks like CCTV-8K to healthy AAC, and resetting track selection on channel change).\n- Includes improved seekability/progress bar detection, Watch History logo fix, 36 theme skins, and 80-color/HSL/HEX custom color picker with live preview."
+    "zh": "- 修复 Windows / 手机端开启「音量平衡」时因 media_kit 精简版 libmpv 缺少 lavfi 音频滤镜导致报错「Audio filter initialized failed」的问题。\n- Windows 端改用原生 WASAPI 进程级实时音频峰值监测（IAudioMeterInformation）+ 闭环自动增益控制（AGC）实现声音平衡，同时将 libmpv volume-max 提升至 300 释放音量增益空间，暂停/空闲自动停表 0 占用。\n- Android 手机端改用系统原生 DynamicsProcessing（API 28+ 动态压缩与峰值限幅器）实现声音平衡，Android TV 端继续使用 ExoPlayer 原生 PCM 响度平衡处理器。",
+    "en": "- Fixed 'Audio filter initialized failed' error when enabling Volume Normalization on Windows and Android Mobile (media_kit's stripped libmpv omits FFmpeg lavfi audio filters).\n- Windows now uses native WASAPI per-process real-time peak metering (IAudioMeterInformation) with closed-loop AGC and raised libmpv volume-max to 300, with zero polling when paused/idle.\n- Android Mobile now uses native Android DynamicsProcessing (API 28+ MBC compressor + limiter), while Android TV uses ExoPlayer's native PCM loudness normalizer."
   },
   "minVersion": "1.0.0"
 }
