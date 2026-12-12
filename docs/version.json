@@ -1,23 +1,23 @@
 {
-  "version": "1.5.40",
-  "build": 200,
-  "releaseDate": "2026-12-10",
+  "version": "1.5.41",
+  "build": 201,
+  "releaseDate": "2026-12-12",
   "assets": {
-    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.40/flutteriptv-Windows-x64-Setup.exe",
+    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.41/flutteriptv-Windows-x64-Setup.exe",
     "android_mobile": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.40/flutteriptv-Android-Mobile-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.40/flutteriptv-Android-Mobile-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.40/flutteriptv-Android-Mobile-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.41/flutteriptv-Android-Mobile-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.41/flutteriptv-Android-Mobile-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.41/flutteriptv-Android-Mobile-x86_64.apk"
     },
     "android_tv": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.40/flutteriptv-AndroidTV-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.40/flutteriptv-AndroidTV-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.40/flutteriptv-AndroidTV-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.41/flutteriptv-AndroidTV-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.41/flutteriptv-AndroidTV-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.41/flutteriptv-AndroidTV-x86_64.apk"
     }
   },
   "changelog": {
-    "zh": "- Windows 和安卓手机的「节目单」入口移至播放器底部的节目资讯区。\n- Windows 右键频道卡片、安卓手机长按频道卡片，也可从菜单打开节目单。\n- 从播放器打开节目单后，点「看直播」可返回当前频道。",
-    "en": "- Open the TV guide from the programme details at the bottom of the player on Windows and Android mobile.\n- Right-click a channel card on Windows or press and hold it on Android mobile to open the guide from the channel menu.\n- Choose Watch live in the guide to return to the current channel."
+    "zh": "- 去除 TV 端首页频道卡片上的回看节目单图标，界面与遥控器焦点切换更清爽。\n- 修复大体积 EPG XMLTV 解析卡死及下载超时过短导致节目单无法显示的问题，完整支持 .xml / .xml.gz 格式。\n- 默认 EPG 地址调整为 https://epg.zsdc.eu.org/t.xml.gz，支持在设置中自由修改或一键重置，并移除已停用域名。",
+    "en": "- Removed the programme guide shortcut icon from TV home screen channel cards.\n- Fixed slow/stalled XMLTV EPG parsing and overly tight download timeout, with full .xml and .xml.gz support.\n- Set default EPG URL to https://epg.zsdc.eu.org/t.xml.gz (editable and resettable in Settings) and removed the retired custom domain."
   },
   "minVersion": "1.0.0"
 }
