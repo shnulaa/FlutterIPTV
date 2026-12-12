@@ -31,6 +31,7 @@ object TvPlayerSessionStore {
     @Volatile var userAgent: String = "Wget/1.21.3"
     @Volatile var showUserAgent: Boolean = false
     @Volatile var volumeBoostDb: Int = 0
+    @Volatile var volumeNormalization: Boolean = false
     @Volatile var decodingMode: String = "auto"
     @Volatile var allowSoftwareFallback: Boolean = true
     @Volatile var defaultScreenPosition: Int = 1

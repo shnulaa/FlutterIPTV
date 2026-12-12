@@ -1,0 +1,53 @@
+import org.gradle.api.artifacts.dsl.RepositoryHandler
+import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+import org.gradle.api.initialization.resolve.RepositoriesMode
+
+// Route Maven Central requests through Google's GCS Maven Central mirror on
+// GitHub Actions runners to avoid HTTP 429 Too Many Requests from
+// repo.maven.apache.org on shared CI egress IPs.
+def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2/"
+
+def rewriteMavenCentral = { RepositoryHandler repos ->
+    repos.all { repo ->
+        if (repo instanceof MavenArtifactRepository) {
+            def urlStr = repo.url?.toString()
+            if (urlStr != null && (
+                urlStr.startsWith("https://repo.maven.apache.org/maven2") ||
+                urlStr.startsWith("https://repo1.maven.org/maven2")
+            )) {
+                repo.setUrl(mirrorUrl)
+            }
+        }
+    }
+}
+
+gradle.beforeSettings { settings ->
+    settings.pluginManagement.repositories {
+        maven {
+            name = "GoogleMavenCentralMirror"
+            url = mirrorUrl
+        }
+        google()
+        gradlePluginPortal()
+    }
+    rewriteMavenCentral(settings.pluginManagement.repositories)
+
+    settings.dependencyResolutionManagement.repositories {
+        maven {
+            name = "GoogleMavenCentralMirror"
+            url = mirrorUrl
+        }
+    }
+    rewriteMavenCentral(settings.dependencyResolutionManagement.repositories)
+}
+
+gradle.settingsEvaluated { settings ->
+    def mode = settings.dependencyResolutionManagement.repositoriesMode.getOrNull()
+    def allowProjectRepos = (mode != RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    settings.gradle.allprojects { proj ->
+        rewriteMavenCentral(proj.buildscript.repositories)
+        if (allowProjectRepos) {
+            rewriteMavenCentral(proj.repositories)
+        }
+    }
+}

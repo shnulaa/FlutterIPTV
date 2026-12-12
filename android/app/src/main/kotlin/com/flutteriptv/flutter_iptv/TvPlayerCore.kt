@@ -5,13 +5,20 @@ import android.media.audiofx.LoudnessEnhancer
 import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLivePlaybackSpeedControl
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -182,10 +189,27 @@ object TvPlayerCore {
     fun createRenderersFactory(
         context: Context,
         decodingMode: String = "auto",
-        allowSoftwareFallback: Boolean = true
+        allowSoftwareFallback: Boolean = true,
+        audioProcessor: AudioProcessor? = null
     ): DefaultRenderersFactory {
         val normalizedMode = decodingMode.lowercase()
-        val factory = DefaultRenderersFactory(context)
+        val factory = if (audioProcessor != null) {
+            object : DefaultRenderersFactory(context) {
+                override fun buildAudioSink(
+                    context: Context,
+                    enableFloatOutput: Boolean,
+                    enableAudioTrackPlaybackParams: Boolean
+                ): AudioSink {
+                    return DefaultAudioSink.Builder(context)
+                        .setEnableFloatOutput(enableFloatOutput)
+                        .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                        .setAudioProcessors(arrayOf(audioProcessor))
+                        .build()
+                }
+            }
+        } else {
+            DefaultRenderersFactory(context)
+        }
 
         return when (normalizedMode) {
             "software" -> {
@@ -278,6 +302,139 @@ object TvPlayerCore {
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
+    }
+
+    data class AudioTrackCandidate(
+        val mediaTrackGroup: TrackGroup,
+        val trackIndex: Int,
+        val format: Format,
+        val isSelected: Boolean
+    )
+
+    /**
+     * Detects unsupported or misprobed broadcast audio tracks (for example,
+     * AVS3 Audio Vivid `av3a` streams misprobed as low-rate MPEG audio).
+     */
+    fun isSuspiciousAudioFormat(format: Format): Boolean {
+        val mime = format.sampleMimeType?.trim()?.lowercase().orEmpty()
+        val codecs = format.codecs?.trim()?.lowercase().orEmpty()
+
+        if (mime.isEmpty() || mime == "audio/unknown") {
+            return true
+        }
+        if (mime.contains("av3a") ||
+            mime.contains("avs3") ||
+            codecs.contains("av3a") ||
+            codecs.contains("avs3")
+        ) {
+            return true
+        }
+
+        val isMpegAudio = mime == "audio/mpeg" ||
+            mime == "audio/mpeg-l1" ||
+            mime == "audio/mpeg-l2" ||
+            mime.contains("mpeg")
+        if (isMpegAudio) {
+            if (format.sampleRate in 1..24_000) return true
+            if (format.bitrate in 1..48_000) return true
+            if (format.sampleRate <= 0 && format.bitrate <= 0) return true
+        }
+
+        return false
+    }
+
+    private fun audioFormatQualityScore(format: Format): Int {
+        if (isSuspiciousAudioFormat(format)) return -1000
+        val mime = format.sampleMimeType?.trim()?.lowercase().orEmpty()
+        var score = when {
+            mime.contains("mp4a") ||
+                mime.contains("aac") ||
+                mime.contains("eac3") ||
+                mime.contains("ac3") ||
+                mime.contains("opus") ||
+                mime.contains("flac") ||
+                mime.contains("dts") ||
+                mime.contains("truehd") ||
+                mime.contains("alac") ||
+                mime.contains("raw") -> 220
+            mime == "audio/mpeg-l2" || mime == "audio/mpeg" -> 120
+            else -> 100
+        }
+
+        if (format.sampleRate >= 44_100) {
+            score += 50
+        } else if (format.sampleRate >= 32_000) {
+            score += 30
+        } else if (format.sampleRate > 0) {
+            score += 10
+        }
+
+        if (format.bitrate >= 128_000) {
+            score += 40
+        } else if (format.bitrate >= 64_000) {
+            score += 20
+        }
+
+        if (format.channelCount >= 2) {
+            score += 20
+        } else if (format.channelCount == 1) {
+            score += 5
+        }
+
+        return score
+    }
+
+    /**
+     * Returns a healthier replacement audio track ONLY when the currently selected
+     * audio track is suspicious and another supported healthy track exists.
+     */
+    fun findPreferredHealthyAudioTrack(tracks: Tracks): AudioTrackCandidate? {
+        val candidates = mutableListOf<AudioTrackCandidate>()
+        for (group in tracks.groups) {
+            if (group.type != C.TRACK_TYPE_AUDIO) continue
+            for (i in 0 until group.length) {
+                if (group.isTrackSupported(i)) {
+                    candidates.add(
+                        AudioTrackCandidate(
+                            mediaTrackGroup = group.mediaTrackGroup,
+                            trackIndex = i,
+                            format = group.getTrackFormat(i),
+                            isSelected = group.isTrackSelected(i)
+                        )
+                    )
+                }
+            }
+        }
+        if (candidates.size < 2) return null
+
+        val active = candidates.firstOrNull { it.isSelected } ?: candidates.first()
+        if (!isSuspiciousAudioFormat(active.format)) return null
+
+        return candidates
+            .filter {
+                !(it.mediaTrackGroup == active.mediaTrackGroup && it.trackIndex == active.trackIndex)
+            }
+            .maxByOrNull { audioFormatQualityScore(it.format) }
+            ?.takeIf { audioFormatQualityScore(it.format) > 0 }
+    }
+
+    fun clearAudioTrackOverrides(player: ExoPlayer) {
+        val params = player.trackSelectionParameters
+            .buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+            .build()
+        player.trackSelectionParameters = params
+    }
+
+    fun applyAudioTrackOverride(player: ExoPlayer, candidate: AudioTrackCandidate) {
+        val params = player.trackSelectionParameters
+            .buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+            .addOverride(TrackSelectionOverride(candidate.mediaTrackGroup, candidate.trackIndex))
+            .build()
+        player.trackSelectionParameters = params
     }
 
     /**

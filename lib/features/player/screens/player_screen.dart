@@ -16,6 +16,7 @@ import '../../../core/platform/native_player_channel.dart';
 import '../../../core/platform/windows_pip_channel.dart';
 import '../../../core/models/channel.dart';
 import '../providers/player_provider.dart';
+import '../widgets/audio_track_selector_section.dart';
 import '../../favorites/providers/favorites_provider.dart';
 import '../../channels/providers/channel_provider.dart';
 import '../../settings/providers/settings_provider.dart';
@@ -175,7 +176,10 @@ class _PlayerScreenState extends State<PlayerScreen>
       // 如果分屏已经有频道在播放（从主页继续播放进入），不要覆盖音量设置
       if (_localMultiScreenMode && !_multiScreenProvider!.hasAnyChannel) {
         _multiScreenProvider!.setVolumeSettings(
-            _playerProvider!.volume, _settingsProvider!.volumeBoost);
+          _playerProvider!.volume,
+          _settingsProvider!.volumeBoost,
+          volumeNormalization: _settingsProvider!.volumeNormalization,
+        );
       }
 
       // 现在可以安全地检查和启动播放器了
@@ -364,6 +368,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           userAgent: userAgent, // 传递 User-Agent
           showUserAgent: settingsProvider.showUserAgent, // 传递是否显示User-Agent
           volumeBoostDb: settingsProvider.volumeBoost, // 传递音量增益
+          volumeNormalization: settingsProvider.volumeNormalization, // 传递音量平衡
           decodingMode: settingsProvider.decodingMode, // 传递解码模式
           allowSoftwareFallback: settingsProvider.allowSoftwareFallback, // 传递软解回退设置
           onClosed: (programmeChannel) {
@@ -1776,7 +1781,10 @@ class _PlayerScreenState extends State<PlayerScreen>
 
     // 设置音噺澧炲己切板垎灞廝rovider
     multiScreenProvider.setVolumeSettings(
-        playerProvider.volume, settingsProvider.volumeBoost);
+      playerProvider.volume,
+      settingsProvider.volumeBoost,
+      volumeNormalization: settingsProvider.volumeNormalization,
+    );
 
     // 切换到分屏模式
     setState(() {
@@ -2969,67 +2977,110 @@ class _PlayerScreenState extends State<PlayerScreen>
   void _showSettingsSheet(BuildContext context) {
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: AppTheme.getSurfaceColor(context),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (context) {
-        final colors = Theme.of(context).colorScheme;
-        return Consumer<PlayerProvider>(
-          builder: (context, provider, _) {
-            return Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    AppStrings.of(context)?.playbackSettings ??
-                        'Playback Settings',
-                    style: TextStyle(
-                      color: colors.onSurface,
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 24),
+      builder: (sheetContext) {
+        final colors = Theme.of(sheetContext).colorScheme;
+        final maxSheetHeight = MediaQuery.of(sheetContext).size.height * 0.78;
+        return SafeArea(
+          top: false,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: maxSheetHeight),
+            child: Consumer<PlayerProvider>(
+              builder: (context, provider, _) {
+                return SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              AppStrings.of(context)?.playbackSettings ??
+                                  'Playback Settings',
+                              style: TextStyle(
+                                color: colors.onSurface,
+                                fontSize: 20,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: () => Navigator.of(sheetContext).pop(),
+                            icon: Icon(
+                              Icons.close_rounded,
+                              color: colors.onSurfaceVariant,
+                              size: 20,
+                            ),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 18),
 
-                  // Playback Speed
-                  Text(
-                    AppStrings.of(context)?.playbackSpeed ?? 'Playback Speed',
-                    style: TextStyle(
-                      color: colors.onSurfaceVariant,
-                      fontSize: 14,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    children: [0.5, 0.75, 1.0, 1.25, 1.5, 2.0].map((speed) {
-                      final isSelected = provider.playbackSpeed == speed;
-                      return ChoiceChip(
-                        label: Text('${speed}x'),
-                        selected: isSelected,
-                        onSelected: (_) => provider.setPlaybackSpeed(speed),
-                        selectedColor: colors.primaryContainer,
-                        backgroundColor: AppTheme.getCardColor(context),
-                        labelStyle: TextStyle(
-                          color: isSelected
-                              ? colors.onPrimaryContainer
-                              : colors.onSurfaceVariant,
+                      // Playback Speed
+                      Text(
+                        AppStrings.of(context)?.playbackSpeed ??
+                            'Playback Speed',
+                        style: TextStyle(
+                          color: colors.onSurfaceVariant,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
                         ),
-                      );
-                    }).toList(),
-                  ),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [0.5, 0.75, 1.0, 1.25, 1.5, 2.0].map((speed) {
+                          final isSelected = provider.playbackSpeed == speed;
+                          return ChoiceChip(
+                            label: Text('${speed}x'),
+                            selected: isSelected,
+                            onSelected: (_) => provider.setPlaybackSpeed(speed),
+                            selectedColor: colors.primaryContainer,
+                            backgroundColor: AppTheme.getCardColor(context),
+                            labelStyle: TextStyle(
+                              color: isSelected
+                                  ? colors.onPrimaryContainer
+                                  : colors.onSurfaceVariant,
+                            ),
+                          );
+                        }).toList(),
+                      ),
 
-                  const SizedBox(height: 24),
-                ],
-              ),
-            );
-          },
+                      const SizedBox(height: 22),
+
+                      // Audio Track Selection
+                      AudioTrackSelectorSection(
+                        audioTracks: provider.audioTracks,
+                        selectedTrack: provider.selectedAudioTrack,
+                        activeTrack: provider.activeAudioTrack,
+                        isAutoSelectedHealthy:
+                            provider.isAutoSelectedHealthyAudioTrack,
+                        onSelectTrack: (track) =>
+                            provider.setAudioTrack(track, userInitiated: true),
+                      ),
+
+                      const SizedBox(height: 8),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
         );
       },
-    );
+    ).whenComplete(() {
+      if (mounted && PlatformDetector.isDesktop) {
+        _playerFocusNode.requestFocus();
+      }
+    });
   }
 
   Widget _buildCategoryPanel() {

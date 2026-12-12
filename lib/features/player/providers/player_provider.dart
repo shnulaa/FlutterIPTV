@@ -10,6 +10,8 @@ import '../../../core/platform/platform_detector.dart';
 import '../../../core/services/service_locator.dart';
 import '../../../core/services/channel_test_service.dart';
 import '../../../core/services/log_service.dart';
+import '../../../core/utils/audio_normalizer.dart';
+import '../../../core/utils/audio_track_selector.dart';
 import '../../../core/utils/stream_seekability_detector.dart';
 import '../../settings/providers/settings_provider.dart';
 
@@ -53,6 +55,7 @@ class PlayerProvider extends ChangeNotifier {
   bool _isFullscreen = false;
   bool _controlsVisible = true;
   int _volumeBoostDb = 0;
+  bool _volumeNormalization = false;
 
   int _retryCount = 0;
   static const int _maxRetries = 2;
@@ -75,6 +78,13 @@ class PlayerProvider extends ChangeNotifier {
   String _configuredVo = 'auto';
   bool _isCatchupPlayback = false;
   final StreamSeekabilityTracker _seekability = StreamSeekabilityTracker();
+  List<AudioTrack> _audioTracks = const [];
+  AudioTrack _selectedAudioTrack = AudioTrack.auto();
+  String? _activeAudioTrackId;
+  bool _userSelectedAudioTrack = false;
+  bool _audioTrackOverridden = false;
+  bool _autoSelectedHealthyAudioTrack = false;
+  bool _audioDecodeFallbackAttempted = false;
 
   // On Android TV, we use native player via Activity, so don't init any Flutter player
   // On Android phone/tablet and other platforms, use media_kit
@@ -94,6 +104,24 @@ class PlayerProvider extends ChangeNotifier {
   double get playbackSpeed => _playbackSpeed;
   bool get isFullscreen => _isFullscreen;
   bool get controlsVisible => _controlsVisible;
+  bool get volumeNormalization => _volumeNormalization;
+  List<AudioTrack> get audioTracks => List.unmodifiable(_audioTracks);
+  AudioTrack get selectedAudioTrack => _selectedAudioTrack;
+  String? get activeAudioTrackId => _activeAudioTrackId;
+  bool get isAutoSelectedHealthyAudioTrack => _autoSelectedHealthyAudioTrack;
+
+  AudioTrack? get activeAudioTrack {
+    if (_audioTracks.isEmpty) return null;
+    final targetId = AudioTrackSelector.isRealTrack(_selectedAudioTrack)
+        ? _selectedAudioTrack.id
+        : _activeAudioTrackId;
+    if (targetId != null && targetId.isNotEmpty) {
+      for (final track in _audioTracks) {
+        if (track.id == targetId) return track;
+      }
+    }
+    return AudioTrackSelector.defaultActiveTrack(_audioTracks);
+  }
 
   bool get isPlaying => _state == PlayerState.playing;
   bool get isLoading =>
@@ -271,6 +299,7 @@ class PlayerProvider extends ChangeNotifier {
     MediaKit.ensureInitialized();
     _mediaKitPlayer?.dispose();
     _pendingStop = Future<void>.value();
+    _audioTrackOverridden = false;
     _bufferStrength = bufferStrength;
     // Load decoding settings (overridden by explicit useSoftwareDecoding)
     final prefs = ServiceLocator.prefs;
@@ -367,6 +396,8 @@ class PlayerProvider extends ChangeNotifier {
 
     _videoController = VideoController(_mediaKitPlayer!, configuration: config);
     _setupMediaKitListeners(_mediaKitPlayer!);
+    _volumeNormalization = prefs.getBool('volume_normalization') ?? false;
+    _applyVolumeNormalization();
 
     ServiceLocator.log.i('播放器初始化完成', tag: 'PlayerProvider');
   }
@@ -472,6 +503,19 @@ class PlayerProvider extends ChangeNotifier {
       notifyListeners();
     });
     unawaited(_observeMpvSeekability(player, acceptsEvents));
+    player.stream.track.listen((track) {
+      if (!acceptsEvents()) return;
+      final nextSelected = track.audio;
+      final nextActiveId = AudioTrackSelector.isRealTrack(nextSelected)
+          ? nextSelected.id
+          : AudioTrackSelector.defaultActiveTrack(_audioTracks)?.id;
+      if (nextSelected != _selectedAudioTrack ||
+          nextActiveId != _activeAudioTrackId) {
+        _selectedAudioTrack = nextSelected;
+        _activeAudioTrackId = nextActiveId;
+        notifyListeners();
+      }
+    });
     player.stream.tracks.listen((tracks) {
       if (!acceptsEvents()) return;
       final previousCodec = _videoCodec;
@@ -480,15 +524,63 @@ class PlayerProvider extends ChangeNotifier {
         _videoCodec = track.codec ?? _videoCodec;
         _fps = track.fps ?? _fps;
       }
+      final nextAudioTracks = AudioTrackSelector.realTracks(tracks.audio);
+      final audioTracksChanged =
+          AudioTrackSelector.trackListsDiffer(_audioTracks, nextAudioTracks);
+      _audioTracks = nextAudioTracks;
+
+      final nextActiveId = AudioTrackSelector.isRealTrack(_selectedAudioTrack) &&
+              nextAudioTracks.any((t) => t.id == _selectedAudioTrack.id)
+          ? _selectedAudioTrack.id
+          : AudioTrackSelector.defaultActiveTrack(nextAudioTracks)?.id;
+      final activeAudioChanged = nextActiveId != _activeAudioTrackId;
+      _activeAudioTrackId = nextActiveId;
+
+      if (!_userSelectedAudioTrack && !_autoSelectedHealthyAudioTrack) {
+        final preferred = AudioTrackSelector.selectPreferredTrack(
+          nextAudioTracks,
+          currentTrack: _selectedAudioTrack,
+          activeTrackId: _activeAudioTrackId,
+        );
+        if (preferred != null) {
+          _autoSelectedHealthyAudioTrack = true;
+          ServiceLocator.log.i(
+            '检测到异常默认音轨，自动切换到音轨 ${preferred.id} (${AudioTrackSelector.formatTrackDetails(preferred)})',
+            tag: 'PlayerProvider',
+          );
+          unawaited(setAudioTrack(preferred, userInitiated: false));
+        }
+      }
+
       if (_refreshDebugInfo(player) ||
           previousCodec != _videoCodec ||
-          previousFps != _fps) {
+          previousFps != _fps ||
+          audioTracksChanged ||
+          activeAudioChanged) {
         notifyListeners();
       }
     });
     player.stream.error.listen((error) {
       if (!acceptsEvents() || error.isEmpty) return;
       ServiceLocator.log.e('播放器错误: $error', tag: 'PlayerProvider');
+      if (AudioTrackSelector.isAudioDecodeError(error)) {
+        if (!_userSelectedAudioTrack && !_audioDecodeFallbackAttempted) {
+          final fallback = AudioTrackSelector.selectFallbackAfterDecodeError(
+            _audioTracks,
+            failedTrackId: _activeAudioTrackId,
+          );
+          if (fallback != null) {
+            _audioDecodeFallbackAttempted = true;
+            _autoSelectedHealthyAudioTrack = true;
+            ServiceLocator.log.w(
+              '音频解码异常，自动回退切换到音轨 ${fallback.id} (${AudioTrackSelector.formatTrackDetails(fallback)})',
+              tag: 'PlayerProvider',
+            );
+            unawaited(setAudioTrack(fallback, userInitiated: false));
+          }
+        }
+        return;
+      }
       if (_shouldTrySoftwareFallback(error)) {
         _attemptSoftwareFallback();
       } else {
@@ -551,6 +643,24 @@ class PlayerProvider extends ChangeNotifier {
         StreamSeekabilityDetector.parseMpvBool(partialRaw),
       );
       if (c1 || c2) notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> _refreshMpvActiveAudioTrackId(Player player, int request) async {
+    final platform = player.platform;
+    if (platform is! NativePlayer) return;
+    try {
+      final aidRaw = (await platform.getProperty('aid')).trim();
+      if (!_isCurrent(request) || !identical(_mediaKitPlayer, player)) return;
+      if (_selectedAudioTrack.id != 'auto') return;
+      if (aidRaw.isNotEmpty &&
+          aidRaw != 'auto' &&
+          aidRaw != 'no' &&
+          aidRaw != _activeAudioTrackId &&
+          _audioTracks.any((t) => t.id == aidRaw)) {
+        _activeAudioTrackId = aidRaw;
+        notifyListeners();
+      }
     } catch (_) {}
   }
 
@@ -710,6 +820,7 @@ class PlayerProvider extends ChangeNotifier {
       final previous = _mediaKitPlayer!;
       final player = createSoftwarePlayer();
       _mediaKitPlayer = player;
+      _audioTrackOverridden = false;
       _isSoftwareDecoding = true;
       _setupMediaKitListeners(player);
       unawaited(previous.dispose());
@@ -748,6 +859,12 @@ class PlayerProvider extends ChangeNotifier {
     _fps = 0;
     _currentFps = 0;
     _downloadSpeed = 0;
+    _audioTracks = const [];
+    _selectedAudioTrack = AudioTrack.auto();
+    _activeAudioTrackId = null;
+    _userSelectedAudioTrack = false;
+    _autoSelectedHealthyAudioTrack = false;
+    _audioDecodeFallbackAttempted = false;
     return _playbackRequest;
   }
 
@@ -788,9 +905,17 @@ class PlayerProvider extends ChangeNotifier {
         url: realUrl,
         isCatchup: _isCatchupPlayback,
       );
+      if (_audioTrackOverridden) {
+        _audioTrackOverridden = false;
+        try {
+          await player.setAudioTrack(AudioTrack.auto());
+        } catch (_) {}
+        if (!canOpen()) return false;
+      }
       await player.open(_createMedia(realUrl));
       if (!canOpen()) return false;
       unawaited(_refreshMpvSeekability(player, request));
+      unawaited(_refreshMpvActiveAudioTrackId(player, request));
 
       if (_playbackSpeed != player.state.rate) {
         await player.setRate(_playbackSpeed);
@@ -986,12 +1111,28 @@ class PlayerProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Enable or disable real-time loudness normalization (`libmpv` `dynaudnorm`).
+  void setVolumeNormalization(bool enabled) {
+    if (_volumeNormalization == enabled) return;
+    _volumeNormalization = enabled;
+    _applyVolumeNormalization();
+    notifyListeners();
+  }
+
   /// Load volume settings from preferences
   void loadVolumeSettings() {
     final prefs = ServiceLocator.prefs;
-    // 音量增强独立于音量标准化，最终加载
     _volumeBoostDb = prefs.getInt('volume_boost') ?? 0;
+    _volumeNormalization = prefs.getBool('volume_normalization') ?? false;
     _applyVolume();
+    _applyVolumeNormalization();
+  }
+
+  void _applyVolumeNormalization() {
+    if (_useNativePlayer) return;
+    unawaited(
+      AudioNormalizer.applyToPlayer(_mediaKitPlayer, _volumeNormalization),
+    );
   }
 
   /// Calculate and apply the effective volume with boost
@@ -1017,6 +1158,38 @@ class PlayerProvider extends ChangeNotifier {
     _playbackSpeed = speed;
     _mediaKitPlayer?.setRate(speed);
     notifyListeners();
+  }
+
+  /// Switch audio track on media_kit platforms (Windows, mobile, desktop).
+  Future<void> setAudioTrack(
+    AudioTrack track, {
+    bool userInitiated = true,
+  }) async {
+    if (_useNativePlayer) return;
+    final player = _mediaKitPlayer;
+    if (player == null) return;
+    final request = _playbackRequest;
+    if (userInitiated) {
+      _userSelectedAudioTrack = true;
+      _autoSelectedHealthyAudioTrack = false;
+    }
+    _selectedAudioTrack = track;
+    _audioTrackOverridden = track.id != 'auto';
+    _activeAudioTrackId = AudioTrackSelector.isRealTrack(track)
+        ? track.id
+        : AudioTrackSelector.defaultActiveTrack(_audioTracks)?.id;
+    notifyListeners();
+    try {
+      await player.setAudioTrack(track);
+      if (track.id == 'auto' && _isCurrent(request)) {
+        unawaited(_refreshMpvActiveAudioTrackId(player, request));
+      }
+    } catch (error) {
+      ServiceLocator.log.w(
+        'Could not switch audio track (${track.id}): $error',
+        tag: 'PlayerProvider',
+      );
+    }
   }
 
   void toggleFullscreen() {

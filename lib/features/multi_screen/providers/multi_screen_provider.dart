@@ -7,6 +7,8 @@ import 'dart:math' as math;
 
 import '../../../core/models/channel.dart';
 import '../../../core/services/service_locator.dart';
+import '../../../core/utils/audio_normalizer.dart';
+import '../../../core/utils/audio_track_selector.dart';
 import '../../../core/utils/stream_seekability_detector.dart';
 import '../../settings/providers/settings_provider.dart';
 
@@ -34,7 +36,16 @@ class ScreenPlayerState {
   int bitrate = 0;
   double fps = 0;
   double networkSpeed = 0;
-  
+
+  // 音轨状态
+  List<AudioTrack> audioTracks = const [];
+  AudioTrack selectedAudioTrack = AudioTrack.auto();
+  String? activeAudioTrackId;
+  bool userSelectedAudioTrack = false;
+  bool audioTrackOverridden = false;
+  bool autoSelectedHealthyAudioTrack = false;
+  bool audioDecodeFallbackAttempted = false;
+
   ScreenPlayerState();
 
   void _resetMediaInfo() {
@@ -46,8 +57,14 @@ class ScreenPlayerState {
     bitrate = 0;
     fps = 0;
     networkSpeed = 0;
+    audioTracks = const [];
+    selectedAudioTrack = AudioTrack.auto();
+    activeAudioTrackId = null;
+    userSelectedAudioTrack = false;
+    autoSelectedHealthyAudioTrack = false;
+    audioDecodeFallbackAttempted = false;
   }
-  
+
   Future<void> dispose({bool keepChannel = false}) async {
     _playRequest++;
     _openingRequest = null;
@@ -55,6 +72,7 @@ class ScreenPlayerState {
     final oldPlayer = player;
     player = null;
     videoController = null;
+    audioTrackOverridden = false;
     if (!keepChannel) channel = null;
     isPlaying = false;
     isLoading = false;
@@ -99,11 +117,13 @@ class MultiScreenProvider extends ChangeNotifier {
   // 音量设置
   double _volume = 1.0;
   int _volumeBoostDb = 0;
+  bool _volumeNormalization = false;
 
   List<ScreenPlayerState> get screens => _screens;
   int get activeScreenIndex => _activeScreenIndex;
   bool get isMultiScreenMode => _isMultiScreenMode;
   double get volume => _volume;
+  bool get volumeNormalization => _volumeNormalization;
   ScreenPlayerState get activeScreen => _screens[_activeScreenIndex];
 
   // 获取指定屏幕的状态
@@ -113,12 +133,39 @@ class MultiScreenProvider extends ChangeNotifier {
     }
     return _screens[0];
   }
-  
-  // 设置音量和音量增强
-  void setVolumeSettings(double volume, int volumeBoostDb) {
+
+  // 设置音量、音量增强和音量平衡
+  void setVolumeSettings(
+    double volume,
+    int volumeBoostDb, {
+    bool? volumeNormalization,
+  }) {
     _volume = volume;
     _volumeBoostDb = volumeBoostDb;
+    _volumeNormalization = volumeNormalization ??
+        (ServiceLocator.prefs.getBool('volume_normalization') ?? false);
     _applyVolumeToActiveScreen();
+    for (var i = 0; i < _screens.length; i++) {
+      _applyAudioNormalizationToScreen(i);
+    }
+  }
+
+  /// Enable or disable real-time loudness normalization on the active split-screen player.
+  void setVolumeNormalization(bool enabled) {
+    if (_volumeNormalization == enabled) return;
+    _volumeNormalization = enabled;
+    for (var i = 0; i < _screens.length; i++) {
+      _applyAudioNormalizationToScreen(i);
+    }
+    notifyListeners();
+  }
+
+  void _applyAudioNormalizationToScreen(int screenIndex) {
+    final player = _screens[screenIndex].player;
+    if (player == null) return;
+    final shouldNormalize =
+        _volumeNormalization && screenIndex == _activeScreenIndex;
+    unawaited(AudioNormalizer.applyToPlayer(player, shouldNormalize));
   }
 
   void updatePlaybackConfig({
@@ -188,20 +235,23 @@ class MultiScreenProvider extends ChangeNotifier {
   // 设置活动屏幕
   void setActiveScreen(int index) {
     if (index >= 0 && index < 4 && _activeScreenIndex != index) {
+      final previousIndex = _activeScreenIndex;
       // 静音之前的活动屏幕
-      final oldScreen = _screens[_activeScreenIndex];
+      final oldScreen = _screens[previousIndex];
       if (oldScreen.player != null) {
         oldScreen.player!.setVolume(0);
       }
-      
+
       _activeScreenIndex = index;
-      
+
       // 取消静音新的活动屏幕（使用有效音量，包含音量增强）
       final newScreen = _screens[_activeScreenIndex];
       if (newScreen.player != null) {
         newScreen.player!.setVolume(_getEffectiveVolume());
       }
-      
+      _applyAudioNormalizationToScreen(previousIndex);
+      _applyAudioNormalizationToScreen(_activeScreenIndex);
+
       ServiceLocator.log.d('MultiScreenProvider: Active screen changed to $index');
       notifyListeners();
     }
@@ -274,6 +324,7 @@ class MultiScreenProvider extends ChangeNotifier {
         if (useSoftwareDecoding || restorePreferredDecoder) {
           screen.player = null;
           screen.videoController = null;
+          screen.audioTrackOverridden = false;
           await oldPlayer.dispose();
         } else {
           await oldPlayer.stop();
@@ -288,6 +339,13 @@ class MultiScreenProvider extends ChangeNotifier {
       _applyVolumeToScreen(index);
       screen._openingRequest = request;
       screen.seekability.reset(channel: channel, url: resolvedUrl);
+      if (screen.audioTrackOverridden) {
+        screen.audioTrackOverridden = false;
+        try {
+          await player.setAudioTrack(AudioTrack.auto());
+        } catch (_) {}
+        if (!_isCurrent(index, screen, request)) return;
+      }
       final userAgent =
           ServiceLocator.settings?.userAgent ?? SettingsProvider.defaultUserAgent;
       await player.open(Media(resolvedUrl, httpHeaders: {'User-Agent': userAgent}));
@@ -346,8 +404,72 @@ class MultiScreenProvider extends ChangeNotifier {
       if (changed || index == _activeScreenIndex) notifyListeners();
     });
     unawaited(_observeScreenMpvSeekability(screen, player, isCurrentPlayer));
+    player.stream.track.listen((track) {
+      if (!isCurrentPlayer()) return;
+      final nextSelected = track.audio;
+      final nextActiveId = AudioTrackSelector.isRealTrack(nextSelected)
+          ? nextSelected.id
+          : AudioTrackSelector.defaultActiveTrack(screen.audioTracks)?.id;
+      if (nextSelected != screen.selectedAudioTrack ||
+          nextActiveId != screen.activeAudioTrackId) {
+        screen.selectedAudioTrack = nextSelected;
+        screen.activeAudioTrackId = nextActiveId;
+        notifyListeners();
+      }
+    });
+    player.stream.tracks.listen((tracks) {
+      if (!isCurrentPlayer()) return;
+      final nextAudioTracks = AudioTrackSelector.realTracks(tracks.audio);
+      final tracksChanged =
+          AudioTrackSelector.trackListsDiffer(screen.audioTracks, nextAudioTracks);
+      screen.audioTracks = nextAudioTracks;
+
+      final nextActiveId = AudioTrackSelector.isRealTrack(screen.selectedAudioTrack) &&
+              nextAudioTracks.any((t) => t.id == screen.selectedAudioTrack.id)
+          ? screen.selectedAudioTrack.id
+          : AudioTrackSelector.defaultActiveTrack(nextAudioTracks)?.id;
+      final activeChanged = nextActiveId != screen.activeAudioTrackId;
+      screen.activeAudioTrackId = nextActiveId;
+
+      if (!screen.userSelectedAudioTrack && !screen.autoSelectedHealthyAudioTrack) {
+        final preferred = AudioTrackSelector.selectPreferredTrack(
+          nextAudioTracks,
+          currentTrack: screen.selectedAudioTrack,
+          activeTrackId: screen.activeAudioTrackId,
+        );
+        if (preferred != null) {
+          screen.autoSelectedHealthyAudioTrack = true;
+          ServiceLocator.log.i(
+            'MultiScreen[$index]: 检测到异常默认音轨，自动切换到音轨 ${preferred.id} (${AudioTrackSelector.formatTrackDetails(preferred)})',
+            tag: 'MultiScreenProvider',
+          );
+          unawaited(setAudioTrackForScreen(index, preferred, userInitiated: false));
+        }
+      }
+
+      if (tracksChanged || activeChanged) {
+        notifyListeners();
+      }
+    });
     player.stream.error.listen((error) {
       if (error.isEmpty || !isCurrentPlayer()) return;
+      if (AudioTrackSelector.isAudioDecodeError(error)) {
+        if (!screen.userSelectedAudioTrack &&
+            !screen.audioDecodeFallbackAttempted) {
+          final fallback = AudioTrackSelector.selectFallbackAfterDecodeError(
+            screen.audioTracks,
+            failedTrackId: screen.activeAudioTrackId,
+          );
+          if (fallback != null) {
+            screen.audioDecodeFallbackAttempted = true;
+            screen.autoSelectedHealthyAudioTrack = true;
+            unawaited(
+              setAudioTrackForScreen(index, fallback, userInitiated: false),
+            );
+          }
+        }
+        return;
+      }
       unawaited(_recoverPlayback(index, screen, screen._playRequest, error));
     });
     player.stream.buffering.listen((buffering) {
@@ -542,6 +664,7 @@ class MultiScreenProvider extends ChangeNotifier {
       final targetVolume = screenIndex == _activeScreenIndex ? _getEffectiveVolume() : 0.0;
       ServiceLocator.log.d('MultiScreenProvider: _applyVolumeToScreen - screen=$screenIndex, active=$_activeScreenIndex, volume=$targetVolume');
       screen.player!.setVolume(targetVolume);
+      _applyAudioNormalizationToScreen(screenIndex);
     }
   }
   
@@ -682,6 +805,35 @@ class MultiScreenProvider extends ChangeNotifier {
     _volume = volume.clamp(0.0, 1.0).toDouble();
     _applyVolumeToActiveScreen();
     notifyListeners();
+  }
+
+  Future<void> setAudioTrackForScreen(
+    int screenIndex,
+    AudioTrack track, {
+    bool userInitiated = true,
+  }) async {
+    if (_disposed || screenIndex < 0 || screenIndex >= _screens.length) return;
+    final screen = _screens[screenIndex];
+    final player = screen.player;
+    if (player == null) return;
+    if (userInitiated) {
+      screen.userSelectedAudioTrack = true;
+      screen.autoSelectedHealthyAudioTrack = false;
+    }
+    screen.selectedAudioTrack = track;
+    screen.audioTrackOverridden = track.id != 'auto';
+    screen.activeAudioTrackId = AudioTrackSelector.isRealTrack(track)
+        ? track.id
+        : AudioTrackSelector.defaultActiveTrack(screen.audioTracks)?.id;
+    notifyListeners();
+    try {
+      await player.setAudioTrack(track);
+    } catch (error) {
+      ServiceLocator.log.w(
+        'MultiScreen[$screenIndex]: Could not switch audio track (${track.id}): $error',
+        tag: 'MultiScreenProvider',
+      );
+    }
   }
 
   void switchToNextSourceOnActiveScreen() {

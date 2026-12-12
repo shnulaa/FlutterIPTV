@@ -21,6 +21,7 @@ import androidx.fragment.app.Fragment
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -49,6 +50,7 @@ class MultiScreenPlayerFragment : Fragment() {
     private val screenContainers = arrayOfNulls<View>(4)
     private val overlays = arrayOfNulls<View>(4)
     private val volumeBoostControllers = Array(4) { TvPlayerCore.VolumeBoostController() }
+    private val loudnessNormalizers = Array(4) { LoudnessNormalizerProcessor(false) }
 
     data class ScreenState(
         var channelIndex: Int = -1,
@@ -69,6 +71,7 @@ class MultiScreenPlayerFragment : Fragment() {
     private val screenStates = Array(4) { ScreenState() }
     private val resumeScreens = arrayOfNulls<Pair<Int, Int>>(4)
     private val screenGenerations = LongArray(4) { 0L }
+    private val autoSelectedAudioGenerations = LongArray(4) { -1L }
     private val retryRunnables = arrayOfNulls<Runnable>(4)
     private val bufferingWatchdogs = arrayOfNulls<Runnable>(4)
     private val stabilityRunnables = arrayOfNulls<Runnable>(4)
@@ -124,6 +127,7 @@ class MultiScreenPlayerFragment : Fragment() {
     private var initialSourceIndex = 0
     private var defaultScreenPosition = 1
     private var volumeBoostDb = 0
+    private var volumeNormalization = false
     private var baseVolume = 1.0f
     private var showChannelName = false
     private var userAgent = TvPlayerCore.DEFAULT_USER_AGENT
@@ -253,6 +257,7 @@ class MultiScreenPlayerFragment : Fragment() {
         channelFallbackLogos = ArrayList(TvPlayerSessionStore.fallbackLogos)
 
         volumeBoostDb = TvPlayerSessionStore.volumeBoostDb
+        volumeNormalization = TvPlayerSessionStore.volumeNormalization
         defaultScreenPosition = TvPlayerSessionStore.defaultScreenPosition
         showChannelName = TvPlayerSessionStore.showChannelName
         userAgent = TvPlayerSessionStore.userAgent
@@ -368,10 +373,12 @@ class MultiScreenPlayerFragment : Fragment() {
     private fun initializePlayer(index: Int) {
         val ctx = requireContext()
 
+        loudnessNormalizers[index].enabled = volumeNormalization && (index == activeScreenIndex)
         val renderersFactory = TvPlayerCore.createRenderersFactory(
             context = ctx,
             decodingMode = decodingMode,
-            allowSoftwareFallback = allowSoftwareFallback
+            allowSoftwareFallback = allowSoftwareFallback,
+            audioProcessor = loudnessNormalizers[index]
         )
         val loadControl = TvPlayerCore.createLoadControl(bufferStrength, isMultiScreen = true)
         val trackSelector = TvPlayerCore.createTrackSelector(ctx, isMultiScreen = true)
@@ -447,6 +454,18 @@ class MultiScreenPlayerFragment : Fragment() {
                         updateScreenOverlay(index)
                     }
 
+                    override fun onTracksChanged(tracks: Tracks) {
+                        val generation = screenGenerations[index]
+                        if (autoSelectedAudioGenerations[index] != generation) {
+                            val preferred = TvPlayerCore.findPreferredHealthyAudioTrack(tracks)
+                            if (preferred != null) {
+                                autoSelectedAudioGenerations[index] = generation
+                                NativeLogger.i(TAG, "屏幕 $index 检测到异常默认音轨，自动切换到健康音轨")
+                                TvPlayerCore.applyAudioTrackOverride(exoPlayer, preferred)
+                            }
+                        }
+                    }
+
                     override fun onPlayerError(error: PlaybackException) {
                         NativeLogger.e(TAG, "屏幕 $index 播放器错误: ${error.message}, 错误码: ${error.errorCode}", error)
                         cancelBufferingTimeout(index)
@@ -490,6 +509,7 @@ class MultiScreenPlayerFragment : Fragment() {
     private fun applyAudioToScreen(index: Int) {
         if (index !in 0..3) return
         val muted = index != activeScreenIndex
+        loudnessNormalizers[index].enabled = volumeNormalization && !muted
         volumeBoostControllers[index].apply(
             player = players[index],
             baseVolume = baseVolume,
@@ -813,6 +833,8 @@ class MultiScreenPlayerFragment : Fragment() {
 
             screenStates[screenIndex].resolvedUrl = resolvedUrl
             screenStates[screenIndex].mimeType = mimeType
+            autoSelectedAudioGenerations[screenIndex] = -1L
+            TvPlayerCore.clearAudioTrackOverrides(exoPlayer)
 
             if (parsed.headers.isNotEmpty() || parsed.userAgent != userAgent) {
                 val mediaSource = TvPlayerCore.createMediaSource(

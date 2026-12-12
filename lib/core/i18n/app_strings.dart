@@ -141,6 +141,14 @@ class AppStrings {
   String get goBack => _localizedValues['goBack']!;
   String get playbackSettings => _localizedValues['playbackSettings']!;
   String get playbackSpeed => _localizedValues['playbackSpeed']!;
+  String get audioTrack => _localizedValues['audioTrack']!;
+  String get audioTrackAuto => _localizedValues['audioTrackAuto']!;
+  String get audioTrackItem => _localizedValues['audioTrackItem']!;
+  String get noAudioTracks => _localizedValues['noAudioTracks']!;
+  String get audioTrackAutoSelected =>
+      _localizedValues['audioTrackAutoSelected']!;
+  String get audioTrackAbnormal => _localizedValues['audioTrackAbnormal']!;
+  String get audioTrackCurrent => _localizedValues['audioTrackCurrent']!;
   String get shortcutsHint => _localizedValues['shortcutsHint']!;
   String get lotusIptv => _localizedValues['lotusIptv']!;
   String get professionalIptvPlayer =>
@@ -180,6 +188,10 @@ class AppStrings {
   String get volumeNormalization => _localizedValues['volumeNormalization']!;
   String get volumeNormalizationSubtitle =>
       _localizedValues['volumeNormalizationSubtitle']!;
+  String get volumeNormalizationEnabled =>
+      _localizedValues['volumeNormalizationEnabled']!;
+  String get volumeNormalizationDisabled =>
+      _localizedValues['volumeNormalizationDisabled']!;
   String get volumeBoost => _localizedValues['volumeBoost']!;
   String get noBoost => _localizedValues['noBoost']!;
   String get checkUpdate => _localizedValues['checkUpdate']!;
@@ -828,6 +840,13 @@ class _AppStringsDelegate extends LocalizationsDelegate<AppStrings> {
     'goBack': '返回',
     'playbackSettings': '播放设置',
     'playbackSpeed': '播放速度',
+    'audioTrack': '音轨选择',
+    'audioTrackAuto': '自动',
+    'audioTrackItem': '音轨',
+    'noAudioTracks': '暂无可选音轨',
+    'audioTrackAutoSelected': '已自动优选',
+    'audioTrackAbnormal': '异常',
+    'audioTrackCurrent': '当前: {track}',
     'shortcutsHint': '左/右: 快进退 • 上/下: 换台 • 回车: 播放/暂停 • M: 静音',
     'lotusIptv': 'Lotus IPTV',
     'professionalIptvPlayer': '专业 IPTV 播放器',
@@ -863,6 +882,8 @@ class _AppStringsDelegate extends LocalizationsDelegate<AppStrings> {
     // New translations
     'volumeNormalization': '音量平衡',
     'volumeNormalizationSubtitle': '自动调节不同频道的音量差异',
+    'volumeNormalizationEnabled': '已开启音量平衡',
+    'volumeNormalizationDisabled': '已关闭音量平衡',
     'volumeBoost': '音量增益',
     'noBoost': '无增益',
     'checkUpdate': '检查更新',
@@ -1464,6 +1485,13 @@ class _AppStringsDelegate extends LocalizationsDelegate<AppStrings> {
     'goBack': 'Go Back',
     'playbackSettings': 'Playback Settings',
     'playbackSpeed': 'Playback Speed',
+    'audioTrack': 'Audio Track',
+    'audioTrackAuto': 'Auto',
+    'audioTrackItem': 'Track',
+    'noAudioTracks': 'No audio tracks available',
+    'audioTrackAutoSelected': 'Auto-selected',
+    'audioTrackAbnormal': 'Abnormal',
+    'audioTrackCurrent': 'Current: {track}',
     'shortcutsHint':
         'Left/Right: Seek • Up/Down: Change Channel • Enter: Play/Pause • M: Mute',
     'lotusIptv': 'Lotus IPTV',
@@ -1502,6 +1530,8 @@ class _AppStringsDelegate extends LocalizationsDelegate<AppStrings> {
     'volumeNormalization': 'Volume Normalization',
     'volumeNormalizationSubtitle':
         'Auto-adjust volume differences between channels',
+    'volumeNormalizationEnabled': 'Volume normalization enabled',
+    'volumeNormalizationDisabled': 'Volume normalization disabled',
     'volumeBoost': 'Volume Boost',
     'noBoost': 'No boost',
     'checkUpdate': 'Check for Updates',

@@ -567,20 +567,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onTap: () => _showOrientationDialog(context, settings),
                 ),
               ],
-              // 音量标准化 - 暂时隐藏（未实现）
-              // _buildDivider(),
-              // _buildSwitchTile(
-              //   context,
-              //   title: AppStrings.of(context)?.volumeNormalization ?? 'Volume Normalization',
-              //   subtitle: '${AppStrings.of(context)?.volumeNormalizationSubtitle ?? 'Auto-adjust volume differences between channels'} ${AppStrings.of(context)?.notImplemented ?? '(Not implemented)'}',
-              //   icon: Icons.volume_up_rounded,
-              //   value: settings.volumeNormalization,
-              //   onChanged: (value) {
-              //     settings.setVolumeNormalization(value);
-              //     final strings = AppStrings.of(context);
-              //     _showError(context, strings?.volumeNormalizationNotImplemented ?? 'Volume normalization not implemented, setting will not take effect');
-              //   },
-              // ),
+              // 声音平衡（音量标准化）
+              _buildDivider(),
+              _buildSwitchTile(
+                context,
+                title: AppStrings.of(context)?.volumeNormalization ?? 'Volume Normalization',
+                subtitle: AppStrings.of(context)?.volumeNormalizationSubtitle ?? 'Auto-adjust volume differences between channels',
+                icon: Icons.graphic_eq_rounded,
+                value: settings.volumeNormalization,
+                onChanged: (value) {
+                  settings.setVolumeNormalization(value);
+                  try {
+                    context.read<PlayerProvider>().setVolumeNormalization(value);
+                  } catch (_) {}
+                  try {
+                    context.read<MultiScreenProvider>().setVolumeNormalization(value);
+                  } catch (_) {}
+                  final strings = AppStrings.of(context);
+                  _showSuccess(
+                    context,
+                    value
+                        ? (strings?.volumeNormalizationEnabled ?? 'Volume normalization enabled')
+                        : (strings?.volumeNormalizationDisabled ?? 'Volume normalization disabled'),
+                  );
+                },
+              ),
               // 音量增强 - 始终显示（已实现）
               _buildDivider(),
               _buildSelectTile(

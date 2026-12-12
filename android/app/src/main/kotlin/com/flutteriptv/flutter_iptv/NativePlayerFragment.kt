@@ -27,6 +27,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DecoderReuseEvaluation
@@ -115,11 +116,13 @@ class NativePlayerFragment : Fragment() {
     private var progressBarMode: String = "auto"
     private var seekStepSeconds: Int = 10
     private var volumeBoostDb: Int = 0
+    private var volumeNormalization: Boolean = false
     private var decodingMode: String = "auto"
     private var allowSoftwareFallback: Boolean = true
     private var aspectResizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT
     private var baseVolume: Float = 1.0f
     private val volumeBoostController = TvPlayerCore.VolumeBoostController()
+    private val loudnessNormalizer = LoudnessNormalizerProcessor(false)
 
     // Key press state
     private var leftKeyDownTime = 0L
@@ -198,6 +201,8 @@ class NativePlayerFragment : Fragment() {
     private var isAutoSwitching = false
     private var retryCount = 0
     private val triedSourcesInCycle = mutableSetOf<Int>()
+    private var userOverrodeAudioTrack = false
+    private var autoSelectedAudioVerificationId = -1L
 
     private val MAX_RETRIES_SINGLE = 2
     private val BUFFERING_TIMEOUT_MS = 10_000L
@@ -306,6 +311,8 @@ class NativePlayerFragment : Fragment() {
         userAgent = TvPlayerSessionStore.userAgent
         showUserAgent = TvPlayerSessionStore.showUserAgent
         volumeBoostDb = TvPlayerSessionStore.volumeBoostDb
+        volumeNormalization = TvPlayerSessionStore.volumeNormalization
+        loudnessNormalizer.enabled = volumeNormalization
         decodingMode = TvPlayerSessionStore.decodingMode
         allowSoftwareFallback = TvPlayerSessionStore.allowSoftwareFallback
         aspectResizeMode = TvPlayerSessionStore.aspectResizeMode
@@ -952,6 +959,7 @@ class NativePlayerFragment : Fragment() {
                         value = if (!hasExplicitOverride) "✓" else "",
                         selected = !hasExplicitOverride,
                         onClick = {
+                            userOverrodeAudioTrack = true
                             clearTrackOverride(C.TRACK_TYPE_AUDIO)
                             renderQuickMenuPage(QuickMenuPage.AUDIO)
                         }
@@ -967,6 +975,7 @@ class NativePlayerFragment : Fragment() {
                             value = if (isSelected) "✓" else "",
                             selected = isSelected,
                             onClick = {
+                                userOverrodeAudioTrack = true
                                 selectTrackOverride(C.TRACK_TYPE_AUDIO, entry.mediaTrackGroup, entry.trackIndex)
                                 renderQuickMenuPage(QuickMenuPage.AUDIO)
                             }
@@ -1264,7 +1273,10 @@ class NativePlayerFragment : Fragment() {
 
     private fun formatCodecHint(format: Format): String {
         val mime = format.sampleMimeType?.lowercase().orEmpty()
+        val codecs = format.codecs?.lowercase().orEmpty()
         val codec = when {
+            mime.contains("av3a") || mime.contains("avs3") ||
+                codecs.contains("av3a") || codecs.contains("avs3") -> "AV3A"
             mime.contains("mp4a") -> "AAC"
             mime.contains("eac3") -> "EAC3"
             mime.contains("ac3") -> "AC3"
@@ -1275,8 +1287,18 @@ class NativePlayerFragment : Fragment() {
             mime.contains("mpeg") -> "MP3"
             else -> format.codecs?.take(12).orEmpty()
         }
-        val sampleRate = if (format.sampleRate > 0) "${format.sampleRate / 1000}kHz" else ""
-        return listOf(codec, sampleRate).filter { it.isNotEmpty() }.joinToString(" · ")
+        val sampleRate = if (format.sampleRate > 0) {
+            if (format.sampleRate % 1000 == 0) {
+                "${format.sampleRate / 1000}kHz"
+            } else {
+                String.format(Locale.US, "%.1fkHz", format.sampleRate / 1000.0)
+            }
+        } else {
+            ""
+        }
+        val bitrate = if (format.bitrate > 0) "${(format.bitrate + 500) / 1000}kbps" else ""
+        val abnormal = if (TvPlayerCore.isSuspiciousAudioFormat(format)) "异常" else ""
+        return listOf(codec, sampleRate, bitrate, abnormal).filter { it.isNotEmpty() }.joinToString(" · ")
     }
 
     private fun extractHostLabel(rawUrl: String): String {
@@ -1780,13 +1802,15 @@ class NativePlayerFragment : Fragment() {
         val ctx = requireContext()
         Log.d(
             TAG,
-            "Initializing ExoPlayer (buffer=$bufferStrength, decode=$decodingMode, fallback=$allowSoftwareFallback, boost=${volumeBoostDb}dB)"
+            "Initializing ExoPlayer (buffer=$bufferStrength, decode=$decodingMode, fallback=$allowSoftwareFallback, boost=${volumeBoostDb}dB, normalize=$volumeNormalization)"
         )
 
+        loudnessNormalizer.enabled = volumeNormalization
         val renderersFactory = TvPlayerCore.createRenderersFactory(
             context = ctx,
             decodingMode = decodingMode,
-            allowSoftwareFallback = allowSoftwareFallback
+            allowSoftwareFallback = allowSoftwareFallback,
+            audioProcessor = loudnessNormalizer
         )
         val loadControl = TvPlayerCore.createLoadControl(bufferStrength, isMultiScreen = false)
         val trackSelector = TvPlayerCore.createTrackSelector(ctx, isMultiScreen = false)
@@ -1864,6 +1888,27 @@ class NativePlayerFragment : Fragment() {
 
                     override fun onTimelineChanged(timeline: Timeline, reason: Int) {
                         updateProgressBarVisibility()
+                    }
+
+                    override fun onTracksChanged(tracks: Tracks) {
+                        if (!userOverrodeAudioTrack &&
+                            autoSelectedAudioVerificationId != currentVerificationId
+                        ) {
+                            val preferred = TvPlayerCore.findPreferredHealthyAudioTrack(tracks)
+                            if (preferred != null) {
+                                autoSelectedAudioVerificationId = currentVerificationId
+                                NativeLogger.i(
+                                    TAG,
+                                    "检测到异常默认音轨，自动切换到音轨 (${formatCodecHint(preferred.format)})"
+                                )
+                                TvPlayerCore.applyAudioTrackOverride(exoPlayer, preferred)
+                            }
+                        }
+                        if (quickMenuVisible &&
+                            (quickMenuPage == QuickMenuPage.ROOT || quickMenuPage == QuickMenuPage.AUDIO)
+                        ) {
+                            renderQuickMenuPage(quickMenuPage)
+                        }
                     }
 
                     override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -2208,6 +2253,9 @@ class NativePlayerFragment : Fragment() {
 
             currentResolvedUrl = resolvedUrl
             currentMimeType = mimeType
+            userOverrodeAudioTrack = false
+            autoSelectedAudioVerificationId = -1L
+            TvPlayerCore.clearAudioTrackOverrides(exoPlayer)
             NativeLogger.d(TAG, ">>> 使用播放地址: $resolvedUrl (mime=${mimeType ?: "auto"})")
             val playStartTime = System.currentTimeMillis()
 

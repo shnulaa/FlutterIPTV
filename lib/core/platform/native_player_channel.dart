@@ -348,6 +348,7 @@ class NativePlayerChannel {
     String? userAgent, // User-Agent for HTTP requests
     bool showUserAgent = false, // 是否在播放器OSD显示User-Agent
     int volumeBoostDb = 0, // 音量增益 (dB)
+    bool volumeNormalization = false, // 音量平衡（实时响度标准化）
     String decodingMode = 'auto', // 解码模式：auto, hardware, software
     bool allowSoftwareFallback = true, // 是否允许软解回退
     int initialSourceIndex = 0, // 初始源索引
@@ -396,6 +397,7 @@ class NativePlayerChannel {
         'userAgent': userAgent, // 传递 User-Agent
         'showUserAgent': showUserAgent, // 传递是否显示User-Agent
         'volumeBoostDb': volumeBoostDb, // 传递音量增益
+        'volumeNormalization': volumeNormalization, // 传递音量平衡开关
         'decodingMode': decodingMode, // 传递解码模式
         'allowSoftwareFallback': allowSoftwareFallback, // 传递软解回退开关
         'initialSourceIndex': initialSourceIndex, // 传递初始源索引
@@ -489,6 +491,7 @@ class NativePlayerChannel {
     List<String>? fallbackLogos,
     int initialChannelIndex = 0,
     int volumeBoostDb = 0,
+    bool volumeNormalization = false,
     int defaultScreenPosition = 1, // 1-4 对应四个屏幕位置
     int restoreActiveIndex = -1, // 恢复时的活动屏幕索引
     List<int?>? restoreScreenChannels, // 恢复时每个屏幕的频道索引
@@ -523,6 +526,7 @@ class NativePlayerChannel {
         'favoriteIndexes': favoriteIndexes,
         'initialChannelIndex': initialChannelIndex,
         'volumeBoostDb': volumeBoostDb,
+        'volumeNormalization': volumeNormalization,
         'defaultScreenPosition': defaultScreenPosition,
         'restoreActiveIndex': restoreActiveIndex,
         'restoreScreenChannels': restoreScreenChannels,

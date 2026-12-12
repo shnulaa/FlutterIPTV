@@ -164,6 +164,7 @@ class MainActivity : FlutterFragmentActivity() {
                     val userAgent = call.argument<String>("userAgent") ?: TvPlayerCore.DEFAULT_USER_AGENT
                     val showUserAgent = call.argument<Boolean>("showUserAgent") ?: false
                     val volumeBoostDb = call.argument<Int>("volumeBoostDb") ?: 0
+                    val volumeNormalization = call.argument<Boolean>("volumeNormalization") ?: false
                     val decodingMode = call.argument<String>("decodingMode") ?: "auto"
                     val allowSoftwareFallback = call.argument<Boolean>("allowSoftwareFallback") ?: true
                     val initialSourceIndex = call.argument<Int>("initialSourceIndex") ?: 0
@@ -194,6 +195,7 @@ class MainActivity : FlutterFragmentActivity() {
                     TvPlayerSessionStore.userAgent = userAgent
                     TvPlayerSessionStore.showUserAgent = showUserAgent
                     TvPlayerSessionStore.volumeBoostDb = volumeBoostDb
+                    TvPlayerSessionStore.volumeNormalization = volumeNormalization
                     TvPlayerSessionStore.decodingMode = decodingMode
                     TvPlayerSessionStore.allowSoftwareFallback = allowSoftwareFallback
 
@@ -270,6 +272,7 @@ class MainActivity : FlutterFragmentActivity() {
                     val favoriteIndexes = call.argument<List<Int>>("favoriteIndexes")
                     val initialChannelIndex = call.argument<Int>("initialChannelIndex") ?: 0
                     val volumeBoostDb = call.argument<Int>("volumeBoostDb") ?: 0
+                    val volumeNormalization = call.argument<Boolean>("volumeNormalization") ?: false
                     val defaultScreenPosition = call.argument<Int>("defaultScreenPosition") ?: 1
                     val restoreActiveIndex = call.argument<Int>("restoreActiveIndex") ?: -1
                     @Suppress("UNCHECKED_CAST")
@@ -295,6 +298,7 @@ class MainActivity : FlutterFragmentActivity() {
                             TvPlayerSessionStore.updateFavorites(favoriteIndexes)
                         }
                         TvPlayerSessionStore.volumeBoostDb = volumeBoostDb
+                        TvPlayerSessionStore.volumeNormalization = volumeNormalization
                         TvPlayerSessionStore.defaultScreenPosition = defaultScreenPosition
                         TvPlayerSessionStore.showChannelName = showChannelName
                         TvPlayerSessionStore.userAgent = userAgent

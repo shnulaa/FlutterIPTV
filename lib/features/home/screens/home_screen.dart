@@ -1183,6 +1183,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
         logos: logos,
         initialChannelIndex: initialChannelIndex,
         volumeBoostDb: settingsProvider.volumeBoost,
+        volumeNormalization: settingsProvider.volumeNormalization,
         defaultScreenPosition: settingsProvider.defaultScreenPosition,
         restoreActiveIndex: activeIndex,
         restoreScreenChannels: restoreScreenChannels,
@@ -1207,8 +1208,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
       // 预先设置 MultiScreenProvider 的频道状态
       final multiScreenProvider = context.read<MultiScreenProvider>();
 
-      // 设置音量增强（必须在播放之前设置）
-      multiScreenProvider.setVolumeSettings(1.0, settingsProvider.volumeBoost);
+      // 设置音量增强和音量平衡（必须在播放之前设置）
+      multiScreenProvider.setVolumeSettings(
+        1.0,
+        settingsProvider.volumeBoost,
+        volumeNormalization: settingsProvider.volumeNormalization,
+      );
 
       // 设置活动屏幕（必须在播放之前设置）
       multiScreenProvider.setActiveScreen(activeIndex);
@@ -1560,6 +1565,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
           logos: logos,
           initialChannelIndex: clickedIndex >= 0 ? clickedIndex : 0,
           volumeBoostDb: settingsProvider.volumeBoost,
+          volumeNormalization: settingsProvider.volumeNormalization,
           defaultScreenPosition: settingsProvider.defaultScreenPosition,
           showChannelName: settingsProvider.showMultiScreenChannelName,
           userAgent: settingsProvider.userAgent,
@@ -1579,7 +1585,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
         final defaultPosition = settingsProvider.defaultScreenPosition;
         // 设置音量增强到分屏Provider
         multiScreenProvider.setVolumeSettings(
-            1.0, settingsProvider.volumeBoost);
+          1.0,
+          settingsProvider.volumeBoost,
+          volumeNormalization: settingsProvider.volumeNormalization,
+        );
         multiScreenProvider.playChannelAtDefaultPosition(
             channel, defaultPosition);
 

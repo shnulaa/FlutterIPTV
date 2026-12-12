@@ -11,7 +11,9 @@ import '../../../core/platform/platform_detector.dart';
 import '../../../core/platform/windows_pip_channel.dart';
 import '../../../core/i18n/app_strings.dart';
 import '../../../core/services/epg_service.dart';
+import '../../../core/utils/audio_track_selector.dart';
 import '../providers/multi_screen_provider.dart';
+import '../../player/widgets/audio_track_selector_section.dart';
 import '../../settings/providers/settings_provider.dart';
 import '../../epg/providers/epg_provider.dart';
 import '../../channels/providers/channel_provider.dart';
@@ -422,10 +424,119 @@ class _MultiScreenPlayerState extends State<MultiScreenPlayer> {
                   ),
                 ),
               ],
+              if (screen.audioTracks.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                SizedBox(
+                  height: 36,
+                  width: 36,
+                  child: FilledButton.tonal(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.white.withOpacity(0.14),
+                      foregroundColor: Colors.white,
+                      padding: EdgeInsets.zero,
+                    ),
+                    onPressed: () {
+                      multiScreenProvider.setActiveScreen(index);
+                      _showScreenAudioTrackSheet(context, index);
+                    },
+                    child: const Icon(Icons.audiotrack_rounded, size: 18),
+                  ),
+                ),
+              ],
             ],
           ),
         ],
       ),
+    );
+  }
+
+  void _showScreenAudioTrackSheet(BuildContext context, int screenIndex) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppTheme.getSurfaceColor(context),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) {
+        final colors = Theme.of(sheetContext).colorScheme;
+        final maxSheetHeight = MediaQuery.of(sheetContext).size.height * 0.72;
+        return SafeArea(
+          top: false,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: maxSheetHeight),
+            child: Consumer<MultiScreenProvider>(
+              builder: (context, provider, _) {
+                final screen = provider.getScreen(screenIndex);
+                final activeId =
+                    AudioTrackSelector.isRealTrack(screen.selectedAudioTrack)
+                        ? screen.selectedAudioTrack.id
+                        : screen.activeAudioTrackId;
+                final activeTrack = screen.audioTracks.isEmpty
+                    ? null
+                    : screen.audioTracks.firstWhere(
+                        (track) => track.id == activeId,
+                        orElse: () =>
+                            AudioTrackSelector.defaultActiveTrack(
+                              screen.audioTracks,
+                            ) ??
+                            screen.audioTracks.first,
+                      );
+                return SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              screen.channel?.name ??
+                                  (AppStrings.of(context)?.audioTrack ??
+                                      '音轨选择'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: colors.onSurface,
+                                fontSize: 18,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            onPressed: () => Navigator.of(sheetContext).pop(),
+                            icon: Icon(
+                              Icons.close_rounded,
+                              color: colors.onSurfaceVariant,
+                              size: 20,
+                            ),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      AudioTrackSelectorSection(
+                        audioTracks: screen.audioTracks,
+                        selectedTrack: screen.selectedAudioTrack,
+                        activeTrack: activeTrack,
+                        isAutoSelectedHealthy:
+                            screen.autoSelectedHealthyAudioTrack,
+                        onSelectTrack: (track) =>
+                            provider.setAudioTrackForScreen(
+                          screenIndex,
+                          track,
+                          userInitiated: true,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+      },
     );
   }
   String _formatDuration(Duration duration) {

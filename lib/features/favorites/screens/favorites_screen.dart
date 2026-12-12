@@ -76,6 +76,7 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
           logos: logos,
           initialChannelIndex: clickedIndex >= 0 ? clickedIndex : 0,
           volumeBoostDb: settingsProvider.volumeBoost,
+          volumeNormalization: settingsProvider.volumeNormalization,
           defaultScreenPosition: settingsProvider.defaultScreenPosition,
           showChannelName: settingsProvider.showMultiScreenChannelName,
           userAgent: settingsProvider.userAgent,
@@ -90,7 +91,11 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
         final multiScreenProvider = context.read<MultiScreenProvider>();
         final defaultPosition = settingsProvider.defaultScreenPosition;
         // 设置音量增强到分屏Provider
-        multiScreenProvider.setVolumeSettings(1.0, settingsProvider.volumeBoost);
+        multiScreenProvider.setVolumeSettings(
+          1.0,
+          settingsProvider.volumeBoost,
+          volumeNormalization: settingsProvider.volumeNormalization,
+        );
         multiScreenProvider.playChannelAtDefaultPosition(channel, defaultPosition);
         
         Navigator.pushNamed(context, AppRouter.player, arguments: {

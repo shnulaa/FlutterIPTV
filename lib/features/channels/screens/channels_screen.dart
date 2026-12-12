@@ -1271,6 +1271,8 @@ class _ChannelsScreenState extends State<ChannelsScreen> with ThrottledStateMixi
                                     initialChannelIndex:
                                         clickedIndex >= 0 ? clickedIndex : 0,
                                     volumeBoostDb: settingsProvider.volumeBoost,
+                                    volumeNormalization:
+                                        settingsProvider.volumeNormalization,
                                     defaultScreenPosition:
                                         settingsProvider.defaultScreenPosition,
                                     showChannelName: settingsProvider
@@ -1297,7 +1299,11 @@ class _ChannelsScreenState extends State<ChannelsScreen> with ThrottledStateMixi
                                       settingsProvider.defaultScreenPosition;
                                   // 设置音量增强到分屏Provider
                                   multiScreenProvider.setVolumeSettings(
-                                      1.0, settingsProvider.volumeBoost);
+                                    1.0,
+                                    settingsProvider.volumeBoost,
+                                    volumeNormalization:
+                                        settingsProvider.volumeNormalization,
+                                  );
                                   multiScreenProvider
                                       .playChannelAtDefaultPosition(
                                           channel, defaultPosition);
