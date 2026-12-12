@@ -55,11 +55,24 @@ class EpgProgram {
 
 /// EPG 服务 - 解析和管理 EPG 数据
 class EpgService {
+  static const String defaultEpgUrl = 'https://epg.zsdc.eu.org/t.xml.gz';
+  static const String _legacyDeadEpgHost = 'iptv.liuyanq.dpdns.org';
   static const historyWindow = Duration(days: 7);
   static const futureWindow = Duration(hours: 36);
+  static const Duration _connectTimeout = Duration(seconds: 15);
+  static const Duration _headerTimeout = Duration(seconds: 20);
+  static const Duration _chunkTimeout = Duration(seconds: 25);
+  static const Duration _totalDownloadTimeout = Duration(seconds: 60);
   static final EpgService _instance = EpgService._internal();
   factory EpgService() => _instance;
   EpgService._internal();
+
+  static bool isLegacyDeadEpgUrl(String? url) {
+    final trimmed = url?.trim();
+    if (trimmed == null || trimmed.isEmpty) return false;
+    final host = Uri.tryParse(trimmed)?.host.toLowerCase();
+    return host == _legacyDeadEpgHost;
+  }
 
   // channelId -> List<EpgProgram>
   final Map<String, List<EpgProgram>> _programs = {};
@@ -348,8 +361,8 @@ class EpgService {
     required int expectedGen,
   }) async {
     final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 15)
-      ..idleTimeout = const Duration(seconds: 10)
+      ..connectionTimeout = _connectTimeout
+      ..idleTimeout = const Duration(seconds: 15)
       ..autoUncompress = true;
     if (allowBadCert) {
       client.badCertificateCallback = (_, __, ___) => true;
@@ -357,13 +370,13 @@ class EpgService {
     _activeClient = client;
 
     Future<({int statusCode, List<int> bytes, String? error})> download() async {
-      final request = await client.getUrl(uri);
+      final request = await client.getUrl(uri).timeout(_connectTimeout);
       request.followRedirects = true;
       request.maxRedirects = 6;
       request.headers.set(HttpHeaders.userAgentHeader, userAgent);
       request.headers.set(HttpHeaders.acceptHeader, 'application/xml, text/xml, application/gzip, */*');
 
-      final response = await request.close();
+      final response = await request.close().timeout(_headerTimeout);
 
       if (expectedGen != _loadGeneration) {
         return (statusCode: -1, bytes: const <int>[], error: '已取消旧请求');
@@ -378,7 +391,7 @@ class EpgService {
       }
 
       final builder = BytesBuilder(copy: false);
-      await for (final chunk in response) {
+      await for (final chunk in response.timeout(_chunkTimeout)) {
         if (expectedGen != _loadGeneration) {
           return (statusCode: -1, bytes: const <int>[], error: '已取消旧请求');
         }
@@ -388,7 +401,7 @@ class EpgService {
     }
 
     try {
-      return await download().timeout(const Duration(seconds: 15));
+      return await download().timeout(_totalDownloadTimeout);
     } on TimeoutException {
       return (statusCode: 0, bytes: const <int>[], error: '请求超时');
     } on TlsException catch (e) {
@@ -430,6 +443,11 @@ class EpgService {
     final Uri? uri = Uri.tryParse(trimmedUrl);
     if (uri == null || !uri.hasScheme || (!uri.isScheme('http') && !uri.isScheme('https'))) {
       _lastError = 'EPG 链接格式无效';
+      return false;
+    }
+
+    if (isLegacyDeadEpgUrl(trimmedUrl)) {
+      _lastError = 'EPG 域名已停用';
       return false;
     }
 
@@ -748,16 +766,17 @@ class EpgService {
           final closeIdx = content.indexOf('</channel>', openEnd + 1);
           if (closeIdx < 0) break;
           if (id != null && id.isNotEmpty) {
-            displayName = _extractChildTagText(content, openEnd + 1, closeIdx, 'display-name');
+            final body = content.substring(openEnd + 1, closeIdx);
+            displayName = _extractChildTagText(body, 'display-name');
           }
           nextPos = closeIdx + 10;
         }
         if (id != null && id.isNotEmpty) {
           displayName ??= _extractXmlAttr(attrs, 'display-name');
+          nameIndex[_normalizeNameStatic(id)] = id;
           if (displayName != null && displayName.isNotEmpty) {
             channelNames[id] = displayName;
             nameIndex[_normalizeNameStatic(displayName)] = id;
-            nameIndex[_normalizeNameStatic(id)] = id;
           }
         }
         pos = nextPos;
@@ -798,15 +817,18 @@ class EpgService {
                 !start.isAfter(windowEnd)) {
               final channelId = _extractXmlAttr(attrs, 'channel');
               if (channelId != null && channelId.isNotEmpty) {
+                final body = isSelfClosing
+                    ? ''
+                    : content.substring(openEnd + 1, closeIdx);
                 final title = isSelfClosing
                     ? ''
-                    : (_extractChildTagText(content, openEnd + 1, closeIdx, 'title') ?? '');
+                    : (_extractChildTagText(body, 'title') ?? '');
                 final desc = isSelfClosing
                     ? null
-                    : _extractChildTagText(content, openEnd + 1, closeIdx, 'desc');
+                    : _extractChildTagText(body, 'desc');
                 final category = isSelfClosing
                     ? null
-                    : _extractChildTagText(content, openEnd + 1, closeIdx, 'category');
+                    : _extractChildTagText(body, 'category');
 
                 programs.putIfAbsent(channelId, () => []).add(
                   EpgProgram(
@@ -890,22 +912,30 @@ class EpgService {
     return null;
   }
 
-  static String? _extractChildTagText(String content, int from, int to, String tagName) {
+  static String? _extractChildTagText(String body, String tagName) {
     final openNeedle = '<$tagName';
-    final openIdx = content.indexOf(openNeedle, from);
-    if (openIdx < 0 || openIdx >= to) return null;
-    if (!_isTagDelimiter(content, openIdx + openNeedle.length)) return null;
-    final tagEnd = content.indexOf('>', openIdx + openNeedle.length);
-    if (tagEnd < 0 || tagEnd >= to) return null;
-    if (content.codeUnitAt(tagEnd - 1) == 0x2F /* '/' */) return '';
-    final closeNeedle = '</$tagName>';
-    final closeIdx = content.indexOf(closeNeedle, tagEnd + 1);
-    if (closeIdx < 0 || closeIdx > to) return null;
-    var raw = content.substring(tagEnd + 1, closeIdx);
-    if (raw.startsWith('<![CDATA[') && raw.endsWith(']]>')) {
-      return raw.substring(9, raw.length - 3);
+    int searchFrom = 0;
+    while (searchFrom < body.length) {
+      final openIdx = body.indexOf(openNeedle, searchFrom);
+      if (openIdx < 0) return null;
+      final afterName = openIdx + openNeedle.length;
+      if (!_isTagDelimiter(body, afterName)) {
+        searchFrom = afterName;
+        continue;
+      }
+      final tagEnd = body.indexOf('>', afterName);
+      if (tagEnd < 0) return null;
+      if (body.codeUnitAt(tagEnd - 1) == 0x2F /* '/' */) return '';
+      final closeNeedle = '</$tagName>';
+      final closeIdx = body.indexOf(closeNeedle, tagEnd + 1);
+      if (closeIdx < 0) return null;
+      var raw = body.substring(tagEnd + 1, closeIdx);
+      if (raw.startsWith('<![CDATA[') && raw.endsWith(']]>')) {
+        return raw.substring(9, raw.length - 3);
+      }
+      return _unescapeXml(raw);
     }
-    return _unescapeXml(raw);
+    return null;
   }
 
   static String _unescapeXml(String input) {

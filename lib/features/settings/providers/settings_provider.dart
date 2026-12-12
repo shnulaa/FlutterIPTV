@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import '../../../core/models/tv_playback_resume.dart';
 import '../../../core/platform/platform_detector.dart';
+import '../../../core/services/epg_service.dart';
 import '../../../core/services/service_locator.dart';
 import '../../../core/services/log_service.dart';
 import '../../../core/theme/app_theme.dart';
@@ -62,6 +64,8 @@ class SettingsProvider extends ChangeNotifier {
 
   // Default User-Agent (same as current hardcoded value)
   static const String defaultUserAgent = 'Wget/1.21.3';
+  // Default EPG URL
+  static const String defaultEpgUrl = EpgService.defaultEpgUrl;
 
   // Settings values
   String _themeMode = 'dark';
@@ -77,7 +81,7 @@ class SettingsProvider extends ChangeNotifier {
   int _bufferSize = 30; // seconds
   int? _lastPlaylistId;
   bool _enableEpg = true;
-  String? _epgUrl;
+  String? _epgUrl = defaultEpgUrl;
   bool _parentalControl = false;
   String? _parentalPin;
   bool _autoPlay = false;
@@ -201,7 +205,17 @@ class SettingsProvider extends ChangeNotifier {
     _bufferSize = prefs.getInt(_keyBufferSize) ?? 30;
     _lastPlaylistId = prefs.getInt(_keyLastPlaylistId);
     _enableEpg = prefs.getBool(_keyEnableEpg) ?? true;
-    _epgUrl = prefs.getString(_keyEpgUrl);
+    final savedEpgUrl = prefs.getString(_keyEpgUrl)?.trim();
+    if (savedEpgUrl == null ||
+        savedEpgUrl.isEmpty ||
+        EpgService.isLegacyDeadEpgUrl(savedEpgUrl)) {
+      _epgUrl = defaultEpgUrl;
+      if (savedEpgUrl != null && EpgService.isLegacyDeadEpgUrl(savedEpgUrl)) {
+        unawaited(prefs.setString(_keyEpgUrl, defaultEpgUrl));
+      }
+    } else {
+      _epgUrl = savedEpgUrl;
+    }
     _parentalControl = prefs.getBool(_keyParentalControl) ?? false;
     _parentalPin = prefs.getString(_keyParentalPin);
     _autoPlay = prefs.getBool(_keyAutoPlay) ?? false;
@@ -356,8 +370,10 @@ class SettingsProvider extends ChangeNotifier {
       await prefs.setInt(_keyLastPlaylistId, _lastPlaylistId!);
     }
     await prefs.setBool(_keyEnableEpg, _enableEpg);
-    if (_epgUrl != null) {
+    if (_epgUrl != null && _epgUrl!.isNotEmpty) {
       await prefs.setString(_keyEpgUrl, _epgUrl!);
+    } else {
+      await prefs.remove(_keyEpgUrl);
     }
     await prefs.setBool(_keyParentalControl, _parentalControl);
     if (_parentalPin != null) {
@@ -485,7 +501,8 @@ class SettingsProvider extends ChangeNotifier {
   }
 
   Future<void> setEpgUrl(String? url) async {
-    _epgUrl = url;
+    final trimmed = url?.trim();
+    _epgUrl = (trimmed == null || trimmed.isEmpty) ? defaultEpgUrl : trimmed;
     await _saveSettings();
     notifyListeners();
   }
@@ -864,7 +881,7 @@ class SettingsProvider extends ChangeNotifier {
     _videoOutput = 'auto';
     _bufferSize = 30;
     _enableEpg = true;
-    _epgUrl = null;
+    _epgUrl = defaultEpgUrl;
     _parentalControl = false;
     _parentalPin = null;
     _autoPlay = false;

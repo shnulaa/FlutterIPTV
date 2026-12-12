@@ -31,6 +31,7 @@ class ChannelCard extends StatefulWidget {
   final bool isFavorite;
   final bool isPlaying;
   final bool isUnavailable;
+  final bool showGuideShortcut;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
   final VoidCallback? onFavoriteToggle;
@@ -53,6 +54,7 @@ class ChannelCard extends StatefulWidget {
     this.isFavorite = false,
     this.isPlaying = false,
     this.isUnavailable = false,
+    this.showGuideShortcut = true,
     this.onTap,
     this.onLongPress,
     this.onFavoriteToggle,
@@ -224,7 +226,7 @@ class _ChannelCardState extends State<ChannelCard> {
                         right: 6,
                         child: Icon(Icons.favorite, color: AppTheme.getPrimaryColor(context), size: 16),
                       ),
-                    if (!guideInMenu && channel != null)
+                    if (widget.showGuideShortcut && !guideInMenu && channel != null)
                       Positioned(
                         right: 3,
                         bottom: 3,

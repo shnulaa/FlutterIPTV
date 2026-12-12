@@ -33,9 +33,12 @@ class EpgProvider extends ChangeNotifier {
   Future<void> _loadEpgIfEnabled() async {
     final prefs = ServiceLocator.prefs;
     final enabled = prefs.getBool('enable_epg') ?? true;
-    final url = prefs.getString('epg_url');
+    final url = prefs.getString('epg_url')?.trim();
 
-    if (enabled && url != null && url.isNotEmpty) {
+    if (enabled &&
+        url != null &&
+        url.isNotEmpty &&
+        !EpgService.isLegacyDeadEpgUrl(url)) {
       // Load in background, don't await
       loadEpg(url).then((_) {
         ServiceLocator.log.d('EPG: Background loading completed');
@@ -270,10 +273,13 @@ class EpgProvider extends ChangeNotifier {
 
   Future<void> refresh() async {
     final prefs = ServiceLocator.prefs;
-    final url = prefs.getString('epg_url');
-    if (url != null && url.isNotEmpty) {
-      // User-initiated refresh: bypass local disk cache and show loading state
-      await loadEpg(url, silent: false, forceRefresh: true);
-    }
+    final saved = prefs.getString('epg_url')?.trim();
+    final url = (saved == null ||
+            saved.isEmpty ||
+            EpgService.isLegacyDeadEpgUrl(saved))
+        ? EpgService.defaultEpgUrl
+        : saved;
+    // User-initiated refresh: bypass local disk cache and show loading state
+    await loadEpg(url, silent: false, forceRefresh: true);
   }
 }

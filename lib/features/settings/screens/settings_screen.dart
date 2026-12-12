@@ -1,4 +1,5 @@
-﻿import 'dart:io';
+﻿import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -2122,7 +2123,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   void _showEpgUrlDialog(BuildContext context, SettingsProvider settings) {
-    final controller = TextEditingController(text: settings.epgUrl);
+    final controller = TextEditingController(
+      text: settings.epgUrl ?? SettingsProvider.defaultEpgUrl,
+    );
 
     showDialog(
       context: context,
@@ -2143,41 +2146,74 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           actions: [
             TextButton(
+              onPressed: () {
+                controller.text = SettingsProvider.defaultEpgUrl;
+                controller.selection = TextSelection.fromPosition(
+                  TextPosition(offset: controller.text.length),
+                );
+              },
+              child: Text(AppStrings.of(context)?.reset ?? 'Reset'),
+            ),
+            TextButton(
               onPressed: () => Navigator.pop(dialogContext),
               child: Text(AppStrings.of(context)?.cancel ?? 'Cancel'),
             ),
             ElevatedButton(
               onPressed: () async {
-                final newUrl = controller.text.trim().isEmpty ? null : controller.text.trim();
+                final trimmed = controller.text.trim();
                 final oldUrl = settings.epgUrl;
 
-                // 保存新 URL
-                await settings.setEpgUrl(newUrl);
-                Navigator.pop(dialogContext);
+                // 保存新 URL（留空保存时恢复默认 EPG 地址）
+                await settings.setEpgUrl(trimmed.isEmpty ? null : trimmed);
+                final effectiveUrl = settings.epgUrl;
+                if (dialogContext.mounted) {
+                  Navigator.pop(dialogContext);
+                }
 
                 // URL 变化，或当前尚未加载出 EPG 数据时点击保存均触发加载/重试
                 final epgProvider = context.read<EpgProvider>();
-                if (newUrl != oldUrl || (newUrl != null && newUrl.isNotEmpty && settings.enableEpg && !epgProvider.hasData)) {
-                  if (newUrl != oldUrl) {
+                if (effectiveUrl != oldUrl ||
+                    (effectiveUrl != null &&
+                        effectiveUrl.isNotEmpty &&
+                        settings.enableEpg &&
+                        !epgProvider.hasData)) {
+                  if (effectiveUrl != oldUrl) {
                     epgProvider.clear();
                   }
                   final strings = AppStrings.of(context);
 
-                  if (newUrl != null && newUrl.isNotEmpty && settings.enableEpg) {
+                  if (effectiveUrl != null &&
+                      effectiveUrl.isNotEmpty &&
+                      settings.enableEpg) {
                     // User-initiated action, bypass stale cache and show real failure reason if any
-                    final success = await epgProvider.loadEpg(newUrl, silent: false, forceRefresh: true);
+                    final success = await epgProvider.loadEpg(
+                      effectiveUrl,
+                      silent: false,
+                      forceRefresh: true,
+                    );
                     if (!mounted) return;
                     if (success) {
-                      _showSuccess(context, strings?.epgUrlSavedAndLoaded ?? 'EPG URL saved and loaded successfully');
+                      _showSuccess(
+                        context,
+                        strings?.epgUrlSavedAndLoaded ??
+                            'EPG URL saved and loaded successfully',
+                      );
                     } else {
                       final detail = epgProvider.error;
-                      final baseMsg = strings?.epgUrlSavedButFailed ?? 'EPG URL saved but failed to load';
-                      _showError(context, detail != null && detail.isNotEmpty ? '$baseMsg ($detail)' : baseMsg);
+                      final baseMsg = strings?.epgUrlSavedButFailed ??
+                          'EPG URL saved but failed to load';
+                      _showError(
+                        context,
+                        detail != null && detail.isNotEmpty
+                            ? '$baseMsg ($detail)'
+                            : baseMsg,
+                      );
                     }
-                  } else if (newUrl == null) {
-                    _showSuccess(context, strings?.epgUrlCleared ?? 'EPG URL cleared');
                   } else {
-                    _showSuccess(context, strings?.epgUrlSaved ?? 'EPG URL saved');
+                    _showSuccess(
+                      context,
+                      strings?.epgUrlSaved ?? 'EPG URL saved',
+                    );
                   }
                 }
               },
@@ -2211,7 +2247,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ElevatedButton(
               onPressed: () {
                 settings.resetSettings();
-                context.read<EpgProvider>().clear();
+                final epgProvider = context.read<EpgProvider>();
+                epgProvider.clear();
+                unawaited(
+                  epgProvider.loadEpg(SettingsProvider.defaultEpgUrl, silent: true),
+                );
                 Navigator.pop(dialogContext);
                 final strings = AppStrings.of(context);
                 _showSuccess(context, strings?.allSettingsReset ?? 'All settings have been reset to default values');

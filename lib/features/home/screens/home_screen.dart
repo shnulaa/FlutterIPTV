@@ -291,26 +291,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
 
       // 加载 EPG（使用播放列表的 EPG URL，如果失败则使用设置中的兜底 URL）
       ServiceLocator.log.d(
-          'HomeScreen: 检查 EPG 加载条件 - activePlaylist.epgUrl=${activePlaylist?.epgUrl}, settingsProvider.epgUrl=${settingsProvider.epgUrl}');
-      print(
-          'HomeScreen: 检查 EPG 加载条件 - activePlaylist.epgUrl=${activePlaylist?.epgUrl}, settingsProvider.epgUrl=${settingsProvider.epgUrl}');
-      if (activePlaylist?.epgUrl != null &&
-          activePlaylist!.epgUrl!.isNotEmpty) {
-        ServiceLocator.log
-            .d('HomeScreen: 初始加载播放列表的 EPG URL: ${activePlaylist.epgUrl}');
-        // Fire-and-forget background loading so Home UI and autoPlay are never blocked by EPG download/parse
-        unawaited(epgProvider.loadEpg(
-          activePlaylist.epgUrl!,
-          fallbackUrl: settingsProvider.epgUrl,
-          silent: true,
-        ));
-      } else if (settingsProvider.epgUrl != null &&
-          settingsProvider.epgUrl!.isNotEmpty) {
-        ServiceLocator.log
-            .d('HomeScreen: 初始加载设置中的兜底 EPG URL: ${settingsProvider.epgUrl}');
-        unawaited(epgProvider.loadEpg(settingsProvider.epgUrl!, silent: true));
-      } else {
-        ServiceLocator.log.d('HomeScreen: 没有可用的 EPG URL（播放列表和设置中都没有配置）');
+          'HomeScreen: 检查 EPG 加载条件 - enableEpg=${settingsProvider.enableEpg}, activePlaylist.epgUrl=${activePlaylist?.epgUrl}, settingsProvider.epgUrl=${settingsProvider.epgUrl}');
+      if (settingsProvider.enableEpg) {
+        if (activePlaylist?.epgUrl != null &&
+            activePlaylist!.epgUrl!.isNotEmpty) {
+          ServiceLocator.log
+              .d('HomeScreen: 初始加载播放列表的 EPG URL: ${activePlaylist.epgUrl}');
+          // Fire-and-forget background loading so Home UI and autoPlay are never blocked by EPG download/parse
+          unawaited(epgProvider.loadEpg(
+            activePlaylist.epgUrl!,
+            fallbackUrl: settingsProvider.epgUrl,
+            silent: true,
+          ));
+        } else if (settingsProvider.epgUrl != null &&
+            settingsProvider.epgUrl!.isNotEmpty) {
+          ServiceLocator.log
+              .d('HomeScreen: 初始加载设置中的兜底 EPG URL: ${settingsProvider.epgUrl}');
+          unawaited(epgProvider.loadEpg(settingsProvider.epgUrl!, silent: true));
+        } else {
+          ServiceLocator.log.d('HomeScreen: 没有可用的 EPG URL（播放列表和设置中都没有配置）');
+        }
       }
 
       // 自动播放功能：数据加载完成后延迟500ms自动播放
@@ -1074,20 +1074,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver, Ro
             await playlistProvider.loadPlaylists();
             final updatedPlaylist = playlistProvider.activePlaylist;
 
-            if (updatedPlaylist?.epgUrl != null && updatedPlaylist!.epgUrl!.isNotEmpty) {
-              ServiceLocator.log.d(
-                  'HomeScreen: 使用播放列表的 EPG URL 重新加载: ${updatedPlaylist.epgUrl}',
-                  tag: 'HomeScreen');
-              unawaited(epgProvider.loadEpg(
-                updatedPlaylist.epgUrl!,
-                fallbackUrl: settingsProvider.epgUrl,
-                silent: true,
-              ));
-            } else if (settingsProvider.epgUrl != null && settingsProvider.epgUrl!.isNotEmpty) {
-              ServiceLocator.log.d(
-                  'HomeScreen: 使用设置中的兜底 EPG URL 重新加载: ${settingsProvider.epgUrl}',
-                  tag: 'HomeScreen');
-              unawaited(epgProvider.loadEpg(settingsProvider.epgUrl!, silent: true));
+            if (settingsProvider.enableEpg) {
+              if (updatedPlaylist?.epgUrl != null && updatedPlaylist!.epgUrl!.isNotEmpty) {
+                ServiceLocator.log.d(
+                    'HomeScreen: 使用播放列表的 EPG URL 重新加载: ${updatedPlaylist.epgUrl}',
+                    tag: 'HomeScreen');
+                unawaited(epgProvider.loadEpg(
+                  updatedPlaylist.epgUrl!,
+                  fallbackUrl: settingsProvider.epgUrl,
+                  silent: true,
+                ));
+              } else if (settingsProvider.epgUrl != null && settingsProvider.epgUrl!.isNotEmpty) {
+                ServiceLocator.log.d(
+                    'HomeScreen: 使用设置中的兜底 EPG URL 重新加载: ${settingsProvider.epgUrl}',
+                    tag: 'HomeScreen');
+                unawaited(epgProvider.loadEpg(settingsProvider.epgUrl!, silent: true));
+              }
             }
           }
         }
@@ -2065,6 +2067,7 @@ class _OptimizedChannelCard extends StatelessWidget {
           currentProgram: data.currentProgram,
           nextProgram: data.nextProgram,
           isFavorite: data.isFavorite,
+          showGuideShortcut: !PlatformDetector.isTV,
           onFavoriteToggle: () =>
               context.read<FavoritesProvider>().toggleFavorite(channel),
           onTap: onTap,

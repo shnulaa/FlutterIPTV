@@ -92,6 +92,35 @@ void main() {
     expect(find.byIcon(Icons.calendar_view_day_outlined), findsOneWidget);
   });
 
+  testWidgets('TV home channel cards hide their guide shortcut icon',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.runAsync(ServiceLocator.initPrefs);
+    PlatformDetector.setTVMode(true);
+    addTearDown(() => PlatformDetector.setTVMode(false));
+    final channel = Channel(
+      playlistId: 1,
+      name: 'CCTV5',
+      url: 'https://example.com/live.m3u8',
+    );
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Center(
+          child: SizedBox(
+            width: 180,
+            height: 130,
+            child: ChannelCard(
+              name: channel.name,
+              channel: channel,
+              showGuideShortcut: false,
+            ),
+          ),
+        ),
+      ),
+    ));
+    expect(find.byIcon(Icons.calendar_view_day_outlined), findsNothing);
+  });
+
   testWidgets('watch live returns to the player which opened the guide',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
