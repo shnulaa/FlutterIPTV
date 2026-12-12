@@ -13,11 +13,13 @@ import '../../../core/widgets/color_scheme_dialog.dart';
 import '../../../core/platform/platform_detector.dart';
 import '../../../core/i18n/app_strings.dart';
 import '../../../core/services/service_locator.dart';
+import '../../../core/constants/github_proxy_presets.dart';
 import '../../../core/constants/user_agent_presets.dart';
 import '../../player/providers/player_provider.dart';
 import '../../multi_screen/providers/multi_screen_provider.dart';
 import '../providers/settings_provider.dart';
 import '../providers/dlna_provider.dart';
+import '../widgets/github_proxy_dialog.dart';
 import '../widgets/qr_log_export_dialog.dart';
 import '../widgets/user_agent_dialog.dart';
 import '../widgets/collapsible_settings_section.dart';
@@ -796,6 +798,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     icon: Icons.info_outline_rounded,
                   );
                 },
+              ),
+              _buildDivider(),
+              _buildActionTile(
+                context,
+                title: AppStrings.of(context)?.githubProxy ?? 'GitHub Mirror Proxy',
+                subtitle: _getGithubProxyLabel(context, settings.githubProxy),
+                icon: Icons.cloud_sync_rounded,
+                onTap: () => showDialog(
+                  context: context,
+                  builder: (context) => const GithubProxyDialog(),
+                ),
               ),
               _buildDivider(),
               _buildActionTile(
@@ -2565,6 +2578,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // 检查更新
   void _checkForUpdates(BuildContext context) {
     ServiceLocator.updateManager.manualCheckForUpdate(context);
+  }
+
+  String _getGithubProxyLabel(BuildContext context, String proxy) {
+    final isZh = Localizations.localeOf(context).languageCode == 'zh';
+    final preset = GithubProxyPresets.findPresetByUrl(proxy);
+    if (preset != null) {
+      return isZh ? preset.labelZh : preset.labelEn;
+    }
+    final customLabel =
+        AppStrings.of(context)?.githubProxyCustomOption ?? 'Custom';
+    return '$customLabel: $proxy';
   }
 
   String _getScreenPositionLabel(BuildContext context, int position) {

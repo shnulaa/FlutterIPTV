@@ -33,7 +33,11 @@ class EpgProvider extends ChangeNotifier {
   Future<void> _loadEpgIfEnabled() async {
     final prefs = ServiceLocator.prefs;
     final enabled = prefs.getBool('enable_epg') ?? true;
-    final url = prefs.getString('epg_url')?.trim();
+    final saved = prefs.getString('epg_url')?.trim();
+    final migratedErwV1 = prefs.getBool('epg_migrated_erw_v1') ?? false;
+    final url = (!migratedErwV1 && saved == EpgService.previousDefaultEpgUrl)
+        ? EpgService.defaultEpgUrl
+        : saved;
 
     if (enabled &&
         url != null &&

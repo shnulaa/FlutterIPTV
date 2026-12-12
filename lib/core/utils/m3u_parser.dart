@@ -201,7 +201,13 @@ class M3UParser {
         currentEpgId = parsed['epgId'];
         currentCatchup = CatchupSource.fromAttributes({
           ...globalCatchup,
-          for (final key in ['catchup', 'catchup-source', 'catchup-days'])
+          for (final key in [
+            'catchup',
+            'catchup-source',
+            'catchup-days',
+            'tvg-rec',
+            'timeshift',
+          ])
             if (parsed[key] != null) key: parsed[key]!,
         });
       } else if (line.startsWith(_extGrp)) {
@@ -405,6 +411,8 @@ class M3UParser {
       'catchup': attributes['catchup'],
       'catchup-source': attributes['catchup-source'],
       'catchup-days': attributes['catchup-days'],
+      'tvg-rec': attributes['tvg-rec'],
+      'timeshift': attributes['timeshift'],
     };
   }
 
@@ -412,17 +420,17 @@ class M3UParser {
   static Map<String, String> _parseAttributes(String content) {
     final Map<String, String> attributes = {};
 
-    // Regular expression to match key="value" or key=value patterns
-    final RegExp attrRegex =
-        RegExp(r'(\S+?)=["\u0027]?([^"\u0027]+)["\u0027]?(?:\s|$)');
+    // Match key="double-quoted" (allowing single quotes inside, e.g. 'T'/'Z'),
+    // key='single-quoted', or bare key=value.
+    final RegExp attrRegex = RegExp(
+      r'''([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"']+))''',
+    );
 
     for (final match in attrRegex.allMatches(content)) {
-      if (match.groupCount >= 2) {
-        final key = match.group(1)?.toLowerCase();
-        final value = match.group(2);
-        if (key != null && value != null) {
-          attributes[key] = value.trim();
-        }
+      final key = match.group(1)?.toLowerCase();
+      final value = match.group(2) ?? match.group(3) ?? match.group(4);
+      if (key != null && value != null) {
+        attributes[key] = value.trim();
       }
     }
 

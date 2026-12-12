@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import '../../../core/constants/github_proxy_presets.dart';
 import '../../../core/models/tv_playback_resume.dart';
 import '../../../core/platform/platform_detector.dart';
 import '../../../core/services/epg_service.dart';
@@ -25,6 +26,7 @@ class SettingsProvider extends ChangeNotifier {
   static const String _keyLastPlaylistId = 'last_playlist_id';
   static const String _keyEnableEpg = 'enable_epg';
   static const String _keyEpgUrl = 'epg_url';
+  static const String keyEpgMigratedErwV1 = 'epg_migrated_erw_v1';
   static const String _keyParentalControl = 'parental_control';
   static const String _keyParentalPin = 'parental_pin';
   static const String _keyAutoPlay = 'auto_play';
@@ -60,12 +62,15 @@ class SettingsProvider extends ChangeNotifier {
   static const String _keyShowFavoritesOnHome = 'show_favorites_on_home'; // 首页是否显示收藏夹
   static const String _keyUserAgent = 'user_agent'; // User-Agent for HTTP requests
   static const String _keyShowUserAgent = 'show_user_agent'; // 是否在播放器OSD显示User-Agent
+  static const String _keyGithubProxy = 'github_proxy'; // GitHub mirror proxy URL (empty = direct)
   static const String _keyPageTransitionAnimation = 'page_transition_animation'; // 页面切换动画类型
 
   // Default User-Agent (same as current hardcoded value)
   static const String defaultUserAgent = 'Wget/1.21.3';
   // Default EPG URL
   static const String defaultEpgUrl = EpgService.defaultEpgUrl;
+  // Default GitHub mirror proxy URL
+  static const String defaultGithubProxy = GithubProxyPresets.defaultProxy;
 
   // Settings values
   String _themeMode = 'dark';
@@ -119,6 +124,7 @@ class SettingsProvider extends ChangeNotifier {
   bool _showFavoritesOnHome = false; // 首页是否显示收藏夹 - 默认不显示
   String _userAgent = defaultUserAgent; // User-Agent for HTTP requests - 默认 Wget/1.21.3
   bool _showUserAgent = false; // 是否在播放器OSD显示User-Agent - 默认不显示
+  String _githubProxy = defaultGithubProxy; // GitHub 镜像代理地址 - 默认 gh-proxy.org
   String _pageTransitionAnimation = 'fade'; // 页面切换动画：fade, slide, scale, none - 默认淡入淡出
 
   // Getters
@@ -170,6 +176,7 @@ class SettingsProvider extends ChangeNotifier {
   bool get showFavoritesOnHome => _showFavoritesOnHome;
   String get userAgent => _userAgent;
   bool get showUserAgent => _showUserAgent;
+  String get githubProxy => _githubProxy;
   String get pageTransitionAnimation => _pageTransitionAnimation;
   
   /// 获取当前应该使用的配色方案
@@ -206,6 +213,7 @@ class SettingsProvider extends ChangeNotifier {
     _lastPlaylistId = prefs.getInt(_keyLastPlaylistId);
     _enableEpg = prefs.getBool(_keyEnableEpg) ?? true;
     final savedEpgUrl = prefs.getString(_keyEpgUrl)?.trim();
+    final migratedErwV1 = prefs.getBool(keyEpgMigratedErwV1) ?? false;
     if (savedEpgUrl == null ||
         savedEpgUrl.isEmpty ||
         EpgService.isLegacyDeadEpgUrl(savedEpgUrl)) {
@@ -213,8 +221,21 @@ class SettingsProvider extends ChangeNotifier {
       if (savedEpgUrl != null && EpgService.isLegacyDeadEpgUrl(savedEpgUrl)) {
         unawaited(prefs.setString(_keyEpgUrl, defaultEpgUrl));
       }
+      if (!migratedErwV1) {
+        unawaited(prefs.setBool(keyEpgMigratedErwV1, true));
+      }
+    } else if (!migratedErwV1 &&
+        savedEpgUrl == EpgService.previousDefaultEpgUrl) {
+      // One-time migration from previous slow Cloudflare default (epg.zsdc.eu.org)
+      // to domestic Gitee erw.xml.gz; users can still manually set zsdc afterwards.
+      _epgUrl = defaultEpgUrl;
+      unawaited(prefs.setString(_keyEpgUrl, defaultEpgUrl));
+      unawaited(prefs.setBool(keyEpgMigratedErwV1, true));
     } else {
       _epgUrl = savedEpgUrl;
+      if (!migratedErwV1) {
+        unawaited(prefs.setBool(keyEpgMigratedErwV1, true));
+      }
     }
     _parentalControl = prefs.getBool(_keyParentalControl) ?? false;
     _parentalPin = prefs.getString(_keyParentalPin);
@@ -291,14 +312,14 @@ class SettingsProvider extends ChangeNotifier {
       _fontFamily = AppTheme.fontMigrationMap[_fontFamily]!;
       ServiceLocator.log.i('字体迁移: $oldFont → $_fontFamily');
       // 保存迁移后的字体，避免下次再检查
-      await prefs.setString(_keyFontFamily, _fontFamily);
+      unawaited(prefs.setString(_keyFontFamily, _fontFamily));
     }
     
     // 再次检查字体是否有效（防御性编程）
     if (!AppTheme.fontMap.containsKey(_fontFamily)) {
       ServiceLocator.log.w('字体无效: $_fontFamily，重置为System');
       _fontFamily = 'System';
-      await prefs.setString(_keyFontFamily, _fontFamily);
+      unawaited(prefs.setString(_keyFontFamily, _fontFamily));
     }
     
     // 加载简单菜单设置
@@ -317,6 +338,12 @@ class SettingsProvider extends ChangeNotifier {
     // 加载 User-Agent 设置
     _userAgent = prefs.getString(_keyUserAgent) ?? defaultUserAgent;
     _showUserAgent = prefs.getBool(_keyShowUserAgent) ?? false;
+
+    // 加载 GitHub 镜像代理设置
+    final savedGithubProxy = prefs.getString(_keyGithubProxy);
+    _githubProxy = savedGithubProxy == null
+        ? defaultGithubProxy
+        : GithubProxyPresets.normalizeProxy(savedGithubProxy);
     
     // 加载页面切换动画设置
     _pageTransitionAnimation = prefs.getString(_keyPageTransitionAnimation) ?? 'fade';
@@ -416,6 +443,7 @@ class SettingsProvider extends ChangeNotifier {
     await prefs.setBool(_keyShowFavoritesOnHome, _showFavoritesOnHome);
     await prefs.setString(_keyUserAgent, _userAgent);
     await prefs.setBool(_keyShowUserAgent, _showUserAgent);
+    await prefs.setString(_keyGithubProxy, _githubProxy);
     await prefs.setString(_keyPageTransitionAnimation, _pageTransitionAnimation);
   }
 
@@ -503,6 +531,7 @@ class SettingsProvider extends ChangeNotifier {
   Future<void> setEpgUrl(String? url) async {
     final trimmed = url?.trim();
     _epgUrl = (trimmed == null || trimmed.isEmpty) ? defaultEpgUrl : trimmed;
+    await ServiceLocator.prefs.setBool(keyEpgMigratedErwV1, true);
     await _saveSettings();
     notifyListeners();
   }
@@ -850,6 +879,20 @@ class SettingsProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 设置 GitHub 镜像代理（空字符串表示直连 GitHub）
+  Future<void> setGithubProxy(String proxy) async {
+    final normalized = GithubProxyPresets.normalizeProxy(proxy);
+    ServiceLocator.log.d('SettingsProvider: 设置 GitHub 镜像代理 - $normalized');
+    _githubProxy = normalized;
+    await _saveSettings();
+    notifyListeners();
+  }
+
+  /// 重置 GitHub 镜像代理为默认值
+  Future<void> resetGithubProxy() async {
+    await setGithubProxy(defaultGithubProxy);
+  }
+
   /// 设置页面切换动画类型
   Future<void> setPageTransitionAnimation(String animation) async {
     ServiceLocator.log.d('SettingsProvider: 设置页面切换动画 - $animation');
@@ -904,6 +947,7 @@ class SettingsProvider extends ChangeNotifier {
     _fontFamily = 'System';
     _userAgent = defaultUserAgent; // 重置 User-Agent 为默认值 Wget/1.21.3
     _showUserAgent = false; // 重置显示User-Agent开关为关闭
+    _githubProxy = defaultGithubProxy; // 重置 GitHub 镜像代理为默认值
 
     await _saveSettings();
     

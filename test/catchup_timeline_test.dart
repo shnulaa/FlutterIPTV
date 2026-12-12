@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
@@ -228,6 +229,155 @@ segment.ts
     final right = manifest('/archive.m3u8');
     expect(await service.findArchive([wrong], start), isNull);
     expect(await service.findArchive([wrong, right], start), right);
+  });
+
+  test('catchup parser supports shift, flussonic, tvg-rec, and extended templates',
+      () {
+    final start = DateTime.utc(2026, 12, 6, 12, 0, 0);
+    final end = DateTime.utc(2026, 12, 6, 12, 30, 0);
+    final now = DateTime.utc(2026, 12, 7, 12, 0, 0);
+
+    final channels = M3UParser.parse(r'''
+#EXTM3U
+#EXTINF:-1 catchup="append" tvg-rec="7" catchup-source="?playseek=${(b)yyyyMMdd'T'HHmmss'Z':utc}-${(e)yyyyMMdd'T'HHmmss'Z':utc}",CCTV1
+https://isp.example.com/cctv1.m3u8?token=abc
+#EXTINF:-1 catchup="flussonic" catchup-days="5",CCTV2
+https://cdn.example.com/live/cctv2/index.m3u8
+#EXTINF:-1 catchup="shift" catchup-days="3",CCTV3
+https://shift.example.com/cctv3.m3u8
+#EXTINF:-1 catchup-source="?start={utc:Y-m-d-H-M-S}&dur=${(d)s}&y={Y}{m}{d}",CCTV4
+https://auto.example.com/cctv4.ts
+#EXTINF:-1 catchup="append" catchup-days="7" catchup-source="?playseek=${(b)yyyyMMddHHmmss|UTC}-${(e)yyyyMMddHHmmss|UTC}",CCTV5
+rtsp://10.0.0.1:554/ch5
+''', 1);
+
+    expect(channels.length, 5);
+
+    final c1 = CatchupService.urlsFor(channels[0], start, end, now).single;
+    expect(
+      c1.toString(),
+      'https://isp.example.com/cctv1.m3u8?token=abc&playseek=20261206T120000Z-20261206T123000Z',
+    );
+
+    final c2 = CatchupService.urlsFor(channels[1], start, end, now).single;
+    expect(
+      c2.path,
+      '/live/cctv2/archive-${start.millisecondsSinceEpoch ~/ 1000}-1800.m3u8',
+    );
+
+    final c3 = CatchupService.urlsFor(channels[2], start, end, now).single;
+    expect(
+      c3.query,
+      'utc=${start.millisecondsSinceEpoch ~/ 1000}&lutc=${now.millisecondsSinceEpoch ~/ 1000}',
+    );
+
+    final c4 = CatchupService.urlsFor(channels[3], start, end, now).single;
+    expect(c4.query, 'start=2026-12-06-12-00-00&dur=1800&y=20261206');
+
+    final c5 = CatchupService.urlsFor(channels[4], start, end, now).single;
+    expect(c5.scheme, 'rtsp');
+    expect(c5.query, 'playseek=20261206120000-20261206123000');
+  });
+
+  test('archive validation accepts sliding-window HLS, BOM, drift, MPEG-TS, FLV, and rejects HTML/JSON errors',
+      () async {
+    final start = DateTime.utc(2026, 12, 6, 12, 0, 0);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final service = CatchupService();
+    addTearDown(() async {
+      service.close();
+      await server.close(force: true);
+    });
+
+    server.listen((request) async {
+      switch (request.uri.path) {
+        case '/sliding.m3u8':
+          // Valid ISP sliding-window catchup without PROGRAM-DATE-TIME or ENDLIST
+          request.response.headers.contentType =
+              ContentType('application', 'vnd.apple.mpegurl', charset: 'utf-8');
+          request.response.add(utf8.encode(
+            '\uFEFF#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nseg1.ts\n',
+          ));
+          await request.response.close();
+        case '/drift.m3u8':
+          // Valid archive starting 3 minutes early (pre-roll / EPG drift)
+          request.response.write('''
+#EXTM3U
+#EXT-X-TARGETDURATION:6
+#EXT-X-PROGRAM-DATE-TIME:${start.subtract(const Duration(minutes: 3)).toIso8601String()}
+#EXTINF:6,
+seg1.ts
+''');
+          await request.response.close();
+        case '/window.m3u8':
+          // Valid 1-hour archive block starting 20 min earlier containing requestedStart
+          request.response.write('''
+#EXTM3U
+#EXT-X-TARGETDURATION:600
+#EXT-X-PROGRAM-DATE-TIME:${start.subtract(const Duration(minutes: 20)).toIso8601String()}
+#EXTINF:1800,
+part1.ts
+#EXTINF:1800,
+part2.ts
+#EXT-X-ENDLIST
+''');
+          await request.response.close();
+        case '/direct.ts':
+          // Direct MPEG-TS binary stream (no #EXTM3U)
+          request.response.headers.contentType = ContentType('video', 'mp2t');
+          final tsChunk = List<int>.filled(188 * 4, 0);
+          for (var i = 0; i < 4; i++) {
+            tsChunk[i * 188] = 0x47;
+          }
+          request.response.add(tsChunk);
+          await request.response.close();
+        case '/direct.flv':
+          request.response.headers.contentType = ContentType('video', 'x-flv');
+          request.response.add([0x46, 0x4C, 0x56, 0x01, 0x05, 0, 0, 0, 9]);
+          await request.response.close();
+        case '/ua-gated.m3u8':
+          if (request.headers.value(HttpHeaders.userAgentHeader) == 'Wget/1.21.3') {
+            request.response.statusCode = HttpStatus.forbidden;
+            await request.response.close();
+          } else {
+            request.response.write('#EXTM3U\n#EXTINF:6,\nseg.ts\n');
+            await request.response.close();
+          }
+        case '/html-error':
+          request.response.headers.contentType = ContentType.html;
+          request.response.write('<!DOCTYPE html><html><body>No archive</body></html>');
+          await request.response.close();
+        case '/json-error':
+          request.response.headers.contentType = ContentType.json;
+          request.response.write('{"code":404,"message":"no archive"}');
+          await request.response.close();
+        default:
+          request.response.statusCode = HttpStatus.notFound;
+          await request.response.close();
+      }
+    });
+
+    Uri url(String path) => Uri.http('127.0.0.1:${server.port}', path);
+
+    expect(await service.findArchive([url('/sliding.m3u8')], start), url('/sliding.m3u8'));
+    expect(await service.findArchive([url('/drift.m3u8')], start), url('/drift.m3u8'));
+    expect(await service.findArchive([url('/window.m3u8')], start), url('/window.m3u8'));
+    expect(await service.findArchive([url('/direct.ts')], start), url('/direct.ts'));
+    expect(await service.findArchive([url('/direct.flv')], start), url('/direct.flv'));
+    expect(
+      await service.findArchive(
+        [url('/ua-gated.m3u8')],
+        start,
+        userAgent: 'Wget/1.21.3',
+      ),
+      url('/ua-gated.m3u8'),
+    );
+    expect(
+      await service.findArchive([Uri.parse('rtsp://10.0.0.1:554/ch5?playseek=1')], start),
+      Uri.parse('rtsp://10.0.0.1:554/ch5?playseek=1'),
+    );
+    expect(await service.findArchive([url('/html-error')], start), isNull);
+    expect(await service.findArchive([url('/json-error')], start), isNull);
   });
 
   testWidgets('timeline combines current programmes with upcoming shows',

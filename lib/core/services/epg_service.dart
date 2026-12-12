@@ -1,10 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:async';
+import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:xml/xml.dart';
 import 'package:flutter/foundation.dart';
+import '../constants/github_proxy_presets.dart';
+import '../utils/epg_channel_matcher.dart';
 import './service_locator.dart';
 
 /// EPG 节目信息
@@ -55,7 +58,10 @@ class EpgProgram {
 
 /// EPG 服务 - 解析和管理 EPG 数据
 class EpgService {
-  static const String defaultEpgUrl = 'https://epg.zsdc.eu.org/t.xml.gz';
+  static const String defaultEpgUrl =
+      'https://gitee.com/taksssss/tv/raw/main/epg/erw.xml.gz';
+  static const String previousDefaultEpgUrl =
+      'https://epg.zsdc.eu.org/t.xml.gz';
   static const String _legacyDeadEpgHost = 'iptv.liuyanq.dpdns.org';
   static const historyWindow = Duration(days: 7);
   static const futureWindow = Duration(hours: 36);
@@ -77,8 +83,11 @@ class EpgService {
   // channelId -> List<EpgProgram>
   final Map<String, List<EpgProgram>> _programs = {};
 
-  // 频道名称映射 (用于匹配)
+  // 频道名称映射 (用于匹配与展示)
   final Map<String, String> _channelNames = {};
+
+  // 频道全部别名映射 (channelId -> display-names)
+  final Map<String, List<String>> _channelAliases = {};
 
   // 频道名称索引 (normalizedName -> channelId) 用于快速查找
   final Map<String, String> _nameIndex = {};
@@ -161,11 +170,21 @@ class EpgService {
         .toList();
   }
 
-  List<EpgProgram>? _findPrograms(String? channelId, String? channelName) {
-    // 生成缓存 key
-    final cacheKey = '${channelId ?? ''}_${channelName ?? ''}';
+  String? _lookupIdByNameCandidates(String value) {
+    for (final candidate in EpgChannelMatcher.buildLookupCandidates(value)) {
+      final foundId = _nameIndex[candidate];
+      if (foundId != null && _programs.containsKey(foundId)) {
+        return foundId;
+      }
+    }
+    return null;
+  }
 
-    // 检查缓存
+  List<EpgProgram>? _findPrograms(String? channelId, String? channelName) {
+    final trimmedId = channelId?.trim();
+    final trimmedName = channelName?.trim();
+    final cacheKey = '${trimmedId ?? ''}\u0000${trimmedName ?? ''}';
+
     if (_lookupCache.containsKey(cacheKey)) {
       final cachedId = _lookupCache[cacheKey];
       if (cachedId != null && _programs.containsKey(cachedId)) {
@@ -174,89 +193,47 @@ class EpgService {
       return null;
     }
 
-    // 先用 channelId 查找
-    if (channelId != null &&
-        channelId.isNotEmpty &&
-        _programs.containsKey(channelId)) {
-      _lookupCache[cacheKey] = channelId;
-      return _programs[channelId];
+    final hasId = trimmedId != null && trimmedId.isNotEmpty;
+    final hasName = trimmedName != null && trimmedName.isNotEmpty;
+    final isNumericId = hasId && EpgChannelMatcher.isPureNumericId(trimmedId);
+
+    // 1. Non-numeric tvg-id exact match (e.g. "CCTV5", "CCTV1.cn")
+    if (hasId && !isNumericId && _programs.containsKey(trimmedId)) {
+      _lookupCache[cacheKey] = trimmedId;
+      return _programs[trimmedId];
     }
 
-    // 用频道名称索引快速查找
-    if (channelName != null && channelName.isNotEmpty) {
-      final normalizedName = _normalizeName(channelName);
-
-      if (_nameIndex.containsKey(normalizedName)) {
-        final foundId = _nameIndex[normalizedName]!;
-        _lookupCache[cacheKey] = foundId;
-        return _programs[foundId];
-      }
-
-      // 尝试用 channelId 作为名称查找
-      if (channelId != null && channelId.isNotEmpty) {
-        final normalizedId = _normalizeName(channelId);
-        if (_nameIndex.containsKey(normalizedId)) {
-          final foundId = _nameIndex[normalizedId]!;
-          _lookupCache[cacheKey] = foundId;
-          return _programs[foundId];
-        }
+    // 2. Match by channel display name (strict -> relaxed -> alias candidates).
+    //    Runs BEFORE pure-numeric channelId to avoid cross-EPG numeric ID
+    //    collisions (e.g. erw.xml.gz uses sequential numeric IDs "1".."510").
+    if (hasName) {
+      final matchedId = _lookupIdByNameCandidates(trimmedName);
+      if (matchedId != null) {
+        _lookupCache[cacheKey] = matchedId;
+        return _programs[matchedId];
       }
     }
 
-    // 缓存未找到的结果
+    // 3. Match non-numeric channelId via normalized name/alias candidates
+    if (hasId && !isNumericId) {
+      final matchedId = _lookupIdByNameCandidates(trimmedId);
+      if (matchedId != null) {
+        _lookupCache[cacheKey] = matchedId;
+        return _programs[matchedId];
+      }
+    }
+
+    // 4. Last-resort fallback: pure-numeric channelId exact match
+    if (isNumericId && _programs.containsKey(trimmedId)) {
+      _lookupCache[cacheKey] = trimmedId;
+      return _programs[trimmedId];
+    }
+
     _lookupCache[cacheKey] = null;
     return null;
   }
 
-  /// 规范化频道名称，用于智能匹配
-  /// 参考台标服务的匹配逻辑
-  String _normalizeName(String name) {
-    String normalized = name.toUpperCase();
-
-    // 1. 先去除空格、横线、下划线（保留 + 号），统一格式
-    normalized = normalized.replaceAll(RegExp(r'[-\s_]+'), '');
-
-    // 2. 特殊处理：CCTV01 -> CCTV1
-    normalized = normalized.replaceAllMapped(
-      RegExp(r'CCTV0*(\d+)'),
-      (match) => 'CCTV${match.group(1)}',
-    );
-
-    // 3. 去除英文后缀
-    normalized = normalized.replaceAll(RegExp(r'(HD|4K|8K|FHD|UHD|SD)'), '');
-
-    // 4. 去除中文后缀（匹配末尾的修饰词）
-    normalized = normalized.replaceAll(
-      RegExp(r'(高清|超清|蓝光|高码率|低码率|标清|频道)$'),
-      '',
-    );
-
-    // 5. 特殊处理 CCTV 频道：去除中文描述（如 CCTV1综合 -> CCTV1）
-    normalized = normalized.replaceAllMapped(
-      RegExp(r'(CCTV\d+\+?)[\u4e00-\u9fa5]+'),
-      (match) => match.group(1)!,
-    );
-
-    // 6. 特殊处理：保留"卫视"
-    if (!normalized.endsWith('卫视') && name.toUpperCase().contains('卫视')) {
-      // 如果原名包含卫视但被去掉了，加回来
-      final wsMatch = RegExp(r'(.+?)卫视')
-          .firstMatch(name.toUpperCase().replaceAll(RegExp(r'[-\s_]+'), ''));
-      if (wsMatch != null) {
-        normalized = '${wsMatch.group(1)!}卫视';
-      }
-    }
-
-    // 7. 去除卫视后缀的修饰词
-    normalized = normalized.replaceAll(
-      RegExp(r'(卫视)(高清|超清)$'),
-      r'$1',
-    );
-
-    return normalized;
-  }
-
-  static const String _cacheFileName = 'epg_cache_v2.json.gz';
+  static const String _cacheFileName = 'epg_cache_v3.json.gz';
   static const Duration _cacheFreshTtl = Duration(hours: 6);
   static const Duration _cacheStaleFallbackTtl = Duration(hours: 24);
 
@@ -272,11 +249,16 @@ class EpgService {
   void _applyParsedResult(Map<String, dynamic> result, DateTime updatedAt) {
     _programs.clear();
     _channelNames.clear();
+    _channelAliases.clear();
     _nameIndex.clear();
     _lookupCache.clear();
 
     _programs.addAll(result['programs'] as Map<String, List<EpgProgram>>);
     _channelNames.addAll(result['channelNames'] as Map<String, String>);
+    final aliases = result['channelAliases'] as Map<String, List<String>>?;
+    if (aliases != null) {
+      _channelAliases.addAll(aliases);
+    }
     _nameIndex.addAll(result['nameIndex'] as Map<String, String>);
     _lastUpdate = updatedAt;
 
@@ -323,6 +305,8 @@ class EpgService {
 
       final programs = parsedResult['programs'] as Map<String, List<EpgProgram>>;
       final channelNames = parsedResult['channelNames'] as Map<String, String>;
+      final channelAliases =
+          parsedResult['channelAliases'] as Map<String, List<String>>? ?? {};
       final rawPrograms = <String, List<List<dynamic>>>{};
       for (final entry in programs.entries) {
         rawPrograms[entry.key] = entry.value
@@ -340,6 +324,7 @@ class EpgService {
         'url': url,
         'updatedAtMs': DateTime.now().millisecondsSinceEpoch,
         'channelNames': channelNames,
+        'channelAliases': channelAliases,
         'rawPrograms': rawPrograms,
       });
       if (gzipBytes != null && gzipBytes.isNotEmpty) {
@@ -485,55 +470,78 @@ class EpgService {
 
       ServiceLocator.log.d('EPG: Loading from $trimmedUrl');
 
-      // 优先使用通用浏览器 UA，避免 Cloudflare/部分 EPG 站屏蔽 Wget/1.21.3
-      var download = await _downloadEpgBytes(
-        uri,
-        userAgent: _defaultEpgUserAgent,
-        allowBadCert: false,
-        expectedGen: gen,
+      // 若为 GitHub 链接，自动按用户设置的 GitHub 镜像代理依次加速回退；非 GitHub 链接直接请求
+      final candidateUris = GithubProxyPresets.buildCandidateUris(
+        trimmedUrl,
+        preferredProxy: ServiceLocator.settings?.githubProxy,
       );
 
-      // 老旧电视盒 CA 根证书过期（如 Cloudflare / Google Trust Services WE1）导致 SSL 握手失败时，允许降级重试读取公开 EPG
-      if (download.statusCode == -2 && gen == _loadGeneration) {
-        ServiceLocator.log
-            .w('EPG: TLS handshake failed, retrying with relaxed cert check');
+      ({int statusCode, List<int> bytes, String? error}) download = (
+        statusCode: 0,
+        bytes: const <int>[],
+        error: 'EPG 链接无效',
+      );
+      final customUa = ServiceLocator.settings?.userAgent;
+
+      for (int idx = 0; idx < candidateUris.length; idx++) {
+        if (gen != _loadGeneration) return false;
+        final candidateUri = candidateUris[idx];
+
+        // 优先使用通用浏览器 UA，避免 Cloudflare/部分 EPG 站屏蔽 Wget/1.21.3
         download = await _downloadEpgBytes(
-          uri,
+          candidateUri,
           userAgent: _defaultEpgUserAgent,
-          allowBadCert: true,
+          allowBadCert: false,
           expectedGen: gen,
         );
-      }
 
-      // 针对 Cloudflare 等海外节点偶发超时/断流，短暂等待后自动重试 1 次
-      if (download.statusCode == 0 && gen == _loadGeneration) {
-        ServiceLocator.log
-            .w('EPG: Transient network error (${download.error}), retrying once...');
-        await Future.delayed(const Duration(milliseconds: 1200));
-        if (gen == _loadGeneration) {
+        // 老旧电视盒 CA 根证书过期导致 SSL 握手失败时，允许降级重试读取公开 EPG
+        if (download.statusCode == -2 && gen == _loadGeneration) {
+          ServiceLocator.log
+              .w('EPG: TLS handshake failed, retrying with relaxed cert check');
           download = await _downloadEpgBytes(
-            uri,
+            candidateUri,
             userAgent: _defaultEpgUserAgent,
             allowBadCert: true,
             expectedGen: gen,
           );
         }
-      }
 
-      // 若被 403/406 拦截且用户配置了自定义 UA，再换自定义 UA 重试一次
-      final customUa = ServiceLocator.settings?.userAgent;
-      if ((download.statusCode == 403 || download.statusCode == 406) &&
-          customUa != null &&
-          customUa.isNotEmpty &&
-          customUa != _defaultEpgUserAgent &&
-          gen == _loadGeneration) {
-        ServiceLocator.log.d('EPG: Retrying with custom UA: $customUa');
-        download = await _downloadEpgBytes(
-          uri,
-          userAgent: customUa,
-          allowBadCert: true,
-          expectedGen: gen,
-        );
+        // 单地址场景下针对偶发超时/断流自动重试 1 次（多镜像场景则直接切下一个镜像）
+        if (candidateUris.length == 1 &&
+            download.statusCode == 0 &&
+            gen == _loadGeneration) {
+          ServiceLocator.log
+              .w('EPG: Transient network error (${download.error}), retrying once...');
+          await Future.delayed(const Duration(milliseconds: 1200));
+          if (gen == _loadGeneration) {
+            download = await _downloadEpgBytes(
+              candidateUri,
+              userAgent: _defaultEpgUserAgent,
+              allowBadCert: true,
+              expectedGen: gen,
+            );
+          }
+        }
+
+        // 若被 403/406 拦截且用户配置了自定义 UA，再换自定义 UA 重试一次
+        if ((download.statusCode == 403 || download.statusCode == 406) &&
+            customUa != null &&
+            customUa.isNotEmpty &&
+            customUa != _defaultEpgUserAgent &&
+            gen == _loadGeneration) {
+          ServiceLocator.log.d('EPG: Retrying with custom UA: $customUa');
+          download = await _downloadEpgBytes(
+            candidateUri,
+            userAgent: customUa,
+            allowBadCert: true,
+            expectedGen: gen,
+          );
+        }
+
+        if (download.statusCode == 200 && download.bytes.isNotEmpty) {
+          break;
+        }
       }
 
       if (gen != _loadGeneration) {
@@ -609,15 +617,28 @@ class EpgService {
 
       final windowStart = now.subtract(historyWindow);
       final channelNames = <String, String>{};
-      final nameIndex = <String, String>{};
+      final channelAliases = <String, List<String>>{};
       final rawNames = map['channelNames'] as Map<String, dynamic>? ?? {};
       for (final entry in rawNames.entries) {
         final name = entry.value?.toString() ?? '';
         if (name.isEmpty) continue;
         channelNames[entry.key] = name;
-        nameIndex[_normalizeNameStatic(name)] = entry.key;
-        nameIndex[_normalizeNameStatic(entry.key)] = entry.key;
       }
+      final rawAliases = map['channelAliases'] as Map<String, dynamic>? ?? {};
+      for (final entry in rawAliases.entries) {
+        final list = (entry.value as List<dynamic>? ?? const [])
+            .map((e) => e.toString())
+            .where((s) => s.isNotEmpty)
+            .toList();
+        if (list.isNotEmpty) {
+          channelAliases[entry.key] = list;
+          channelNames.putIfAbsent(entry.key, () => list.first);
+        }
+      }
+      for (final entry in channelNames.entries) {
+        channelAliases.putIfAbsent(entry.key, () => [entry.value]);
+      }
+      final nameIndex = _buildNameIndexStatic(channelAliases);
 
       final programs = <String, List<EpgProgram>>{};
       final rawPrograms = map['rawPrograms'] as Map<String, dynamic>? ?? {};
@@ -648,6 +669,7 @@ class EpgService {
         'updatedAtMs': updatedAtMs,
         'programs': programs,
         'channelNames': channelNames,
+        'channelAliases': channelAliases,
         'nameIndex': nameIndex,
       };
     } catch (_) {
@@ -738,7 +760,7 @@ class EpgService {
   ) {
     final programs = <String, List<EpgProgram>>{};
     final channelNames = <String, String>{};
-    final nameIndex = <String, String>{};
+    final channelAliases = <String, List<String>>{};
 
     final len = content.length;
     int pos = 0;
@@ -761,22 +783,29 @@ class EpgService {
         final id = _extractXmlAttr(attrs, 'id');
 
         int nextPos = openEnd + 1;
-        String? displayName;
+        final displayNames = <String>[];
         if (!isSelfClosing) {
           final closeIdx = content.indexOf('</channel>', openEnd + 1);
           if (closeIdx < 0) break;
           if (id != null && id.isNotEmpty) {
             final body = content.substring(openEnd + 1, closeIdx);
-            displayName = _extractChildTagText(body, 'display-name');
+            displayNames.addAll(_extractAllChildTagTexts(body, 'display-name'));
           }
           nextPos = closeIdx + 10;
         }
         if (id != null && id.isNotEmpty) {
-          displayName ??= _extractXmlAttr(attrs, 'display-name');
-          nameIndex[_normalizeNameStatic(id)] = id;
-          if (displayName != null && displayName.isNotEmpty) {
-            channelNames[id] = displayName;
-            nameIndex[_normalizeNameStatic(displayName)] = id;
+          final attrName = _extractXmlAttr(attrs, 'display-name')?.trim();
+          if (attrName != null &&
+              attrName.isNotEmpty &&
+              !displayNames.contains(attrName)) {
+            displayNames.add(attrName);
+          }
+          final aliases = channelAliases.putIfAbsent(id, () => <String>[]);
+          for (final name in displayNames) {
+            if (!aliases.contains(name)) aliases.add(name);
+          }
+          if (aliases.isNotEmpty) {
+            channelNames.putIfAbsent(id, () => aliases.first);
           }
         }
         pos = nextPos;
@@ -855,13 +884,22 @@ class EpgService {
       return null;
     }
 
+    // Ensure channels that appear only in <programme channel="..."> (no <channel> tag)
+    // are still indexed when their IDs are meaningful names.
+    for (final id in programs.keys) {
+      channelAliases.putIfAbsent(id, () => const <String>[]);
+    }
+
     for (final programList in programs.values) {
       programList.sort((a, b) => a.start.compareTo(b.start));
     }
 
+    final nameIndex = _buildNameIndexStatic(channelAliases);
+
     return {
       'programs': programs,
       'channelNames': channelNames,
+      'channelAliases': channelAliases,
       'nameIndex': nameIndex,
     };
   }
@@ -938,6 +976,82 @@ class EpgService {
     return null;
   }
 
+  static List<String> _extractAllChildTagTexts(String body, String tagName) {
+    final results = <String>[];
+    final openNeedle = '<$tagName';
+    final closeNeedle = '</$tagName>';
+    int searchFrom = 0;
+    while (searchFrom < body.length) {
+      final openIdx = body.indexOf(openNeedle, searchFrom);
+      if (openIdx < 0) break;
+      final afterName = openIdx + openNeedle.length;
+      if (!_isTagDelimiter(body, afterName)) {
+        searchFrom = afterName;
+        continue;
+      }
+      final tagEnd = body.indexOf('>', afterName);
+      if (tagEnd < 0) break;
+      if (body.codeUnitAt(tagEnd - 1) == 0x2F /* '/' */) {
+        searchFrom = tagEnd + 1;
+        continue;
+      }
+      final closeIdx = body.indexOf(closeNeedle, tagEnd + 1);
+      if (closeIdx < 0) break;
+      var raw = body.substring(tagEnd + 1, closeIdx);
+      if (raw.startsWith('<![CDATA[') && raw.endsWith(']]>')) {
+        raw = raw.substring(9, raw.length - 3);
+      } else {
+        raw = _unescapeXml(raw);
+      }
+      final trimmed = raw.trim();
+      if (trimmed.isNotEmpty && !results.contains(trimmed)) {
+        results.add(trimmed);
+      }
+      searchFrom = closeIdx + closeNeedle.length;
+    }
+    return results;
+  }
+
+  /// Build channel name index in two passes so primary display-names always
+  /// win over secondary/relaxed aliases and pure-numeric IDs never pollute
+  /// name matching.
+  static Map<String, String> _buildNameIndexStatic(
+    Map<String, List<String>> channelAliases,
+  ) {
+    final primaryIndex = <String, String>{};
+    final secondaryIndex = <String, String>{};
+
+    for (final entry in channelAliases.entries) {
+      final id = entry.key;
+      final aliases = entry.value;
+
+      for (final displayName in aliases) {
+        final primary = EpgChannelMatcher.normalizeStrict(displayName);
+        if (primary.isNotEmpty) {
+          primaryIndex.putIfAbsent(primary, () => id);
+        }
+        for (final sec in EpgChannelMatcher.buildSecondaryIndexKeys(displayName)) {
+          secondaryIndex.putIfAbsent(sec, () => id);
+        }
+      }
+
+      if (!EpgChannelMatcher.isPureNumericId(id)) {
+        final idPrimary = EpgChannelMatcher.normalizeStrict(id);
+        if (idPrimary.isNotEmpty) {
+          secondaryIndex.putIfAbsent(idPrimary, () => id);
+        }
+        for (final sec in EpgChannelMatcher.buildSecondaryIndexKeys(id)) {
+          secondaryIndex.putIfAbsent(sec, () => id);
+        }
+      }
+    }
+
+    for (final entry in secondaryIndex.entries) {
+      primaryIndex.putIfAbsent(entry.key, () => entry.value);
+    }
+    return primaryIndex;
+  }
+
   static String _unescapeXml(String input) {
     if (!input.contains('&')) return input;
     var out = input
@@ -969,18 +1083,26 @@ class EpgService {
 
     final programs = <String, List<EpgProgram>>{};
     final channelNames = <String, String>{};
-    final nameIndex = <String, String>{};
+    final channelAliases = <String, List<String>>{};
 
     for (final channel in tv.findElements('channel')) {
       final id = channel.getAttribute('id');
-      if (id == null) continue;
-      var displayName =
-          channel.findElements('display-name').firstOrNull?.innerText;
-      displayName ??= channel.getAttribute('display-name');
-      if (displayName != null) {
-        channelNames[id] = displayName;
-        nameIndex[_normalizeNameStatic(displayName)] = id;
-        nameIndex[_normalizeNameStatic(id)] = id;
+      if (id == null || id.isEmpty) continue;
+      final aliases = channelAliases.putIfAbsent(id, () => <String>[]);
+      for (final el in channel.findElements('display-name')) {
+        final text = el.innerText.trim();
+        if (text.isNotEmpty && !aliases.contains(text)) {
+          aliases.add(text);
+        }
+      }
+      final attrName = channel.getAttribute('display-name')?.trim();
+      if (attrName != null &&
+          attrName.isNotEmpty &&
+          !aliases.contains(attrName)) {
+        aliases.add(attrName);
+      }
+      if (aliases.isNotEmpty) {
+        channelNames.putIfAbsent(id, () => aliases.first);
       }
     }
 
@@ -1015,63 +1137,22 @@ class EpgService {
       );
     }
 
+    for (final id in programs.keys) {
+      channelAliases.putIfAbsent(id, () => const <String>[]);
+    }
+
     for (final programList in programs.values) {
       programList.sort((a, b) => a.start.compareTo(b.start));
     }
 
+    final nameIndex = _buildNameIndexStatic(channelAliases);
+
     return {
       'programs': programs,
       'channelNames': channelNames,
+      'channelAliases': channelAliases,
       'nameIndex': nameIndex,
     };
-  }
-
-  /// 规范化频道名称（静态版本，用于 isolate）
-  /// 参考台标服务的匹配逻辑
-  static String _normalizeNameStatic(String name) {
-    String normalized = name.toUpperCase();
-
-    // 1. 先去除空格、横线、下划线（保留 + 号），统一格式
-    normalized = normalized.replaceAll(RegExp(r'[-\s_]+'), '');
-
-    // 2. 特殊处理：CCTV01 -> CCTV1
-    normalized = normalized.replaceAllMapped(
-      RegExp(r'CCTV0*(\d+)'),
-      (match) => 'CCTV${match.group(1)}',
-    );
-
-    // 3. 去除英文后缀
-    normalized = normalized.replaceAll(RegExp(r'(HD|4K|8K|FHD|UHD|SD)'), '');
-
-    // 4. 去除中文后缀（匹配末尾的修饰词）
-    normalized = normalized.replaceAll(
-      RegExp(r'(高清|超清|蓝光|高码率|低码率|标清|频道)$'),
-      '',
-    );
-
-    // 5. 特殊处理 CCTV 频道：去除中文描述（如 CCTV1综合 -> CCTV1）
-    normalized = normalized.replaceAllMapped(
-      RegExp(r'(CCTV\d+\+?)[\u4e00-\u9fa5]+'),
-      (match) => match.group(1)!,
-    );
-
-    // 6. 特殊处理：保留"卫视"
-    if (!normalized.endsWith('卫视') && name.toUpperCase().contains('卫视')) {
-      // 如果原名包含卫视但被去掉了，加回来
-      final wsMatch = RegExp(r'(.+?)卫视')
-          .firstMatch(name.toUpperCase().replaceAll(RegExp(r'[-\s_]+'), ''));
-      if (wsMatch != null) {
-        normalized = '${wsMatch.group(1)!}卫视';
-      }
-    }
-
-    // 7. 去除卫视后缀的修饰词
-    normalized = normalized.replaceAll(
-      RegExp(r'(卫视)(高清|超清)$'),
-      r'$1',
-    );
-
-    return normalized;
   }
 
   static DateTime? _parseDateTimeStatic(String str) {
@@ -1127,6 +1208,7 @@ class EpgService {
     cancelActiveLoad();
     _programs.clear();
     _channelNames.clear();
+    _channelAliases.clear();
     _nameIndex.clear();
     _lookupCache.clear();
     _lastUpdate = null;

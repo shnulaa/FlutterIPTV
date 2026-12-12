@@ -244,6 +244,17 @@ class AppStrings {
   String get userAgentDisplayDisabled => _localizedValues['userAgentDisplayDisabled']!;
   String get localFile => _localizedValues['localFile']!;
 
+  // GitHub mirror proxy settings
+  String get githubProxy => _localizedValues['githubProxy']!;
+  String get githubProxySubtitle => _localizedValues['githubProxySubtitle']!;
+  String get githubProxyPreset => _localizedValues['githubProxyPreset']!;
+  String get githubProxyCustom => _localizedValues['githubProxyCustom']!;
+  String get githubProxyCustomHint => _localizedValues['githubProxyCustomHint']!;
+  String get githubProxyCustomOption => _localizedValues['githubProxyCustomOption']!;
+  String get githubProxySaved => _localizedValues['githubProxySaved']!;
+  String get githubProxyReset => _localizedValues['githubProxyReset']!;
+  String get githubProxyInvalidUrl => _localizedValues['githubProxyInvalidUrl']!;
+
   // Backup and Restore
   String get backupAndRestore => _localizedValues['backupAndRestore']!;
   String get localBackup => _localizedValues['localBackup']!;
@@ -1278,6 +1289,17 @@ class _AppStringsDelegate extends LocalizationsDelegate<AppStrings> {
     'showUserAgentSubtitle': '在播放器右上角显示User-Agent',
     'userAgentDisplayEnabled': 'User-Agent 显示已启用',
     'userAgentDisplayDisabled': 'User-Agent 显示已禁用',
+
+    // GitHub mirror proxy settings
+    'githubProxy': 'GitHub 镜像代理',
+    'githubProxySubtitle': '用于在线更新检查和安装包下载加速',
+    'githubProxyPreset': '镜像节点',
+    'githubProxyCustom': '自定义镜像地址',
+    'githubProxyCustomHint': '例如 https://gh-proxy.org/',
+    'githubProxyCustomOption': '自定义',
+    'githubProxySaved': 'GitHub 镜像代理已保存',
+    'githubProxyReset': 'GitHub 镜像代理已重置为默认值',
+    'githubProxyInvalidUrl': '请输入有效的 http/https 镜像地址',
   };
 
   static const Map<String, String> _enValues = {
@@ -1902,5 +1924,16 @@ class _AppStringsDelegate extends LocalizationsDelegate<AppStrings> {
     'showUserAgentSubtitle': 'Display User-Agent in player OSD',
     'userAgentDisplayEnabled': 'User-Agent display enabled',
     'userAgentDisplayDisabled': 'User-Agent display disabled',
+
+    // GitHub mirror proxy settings
+    'githubProxy': 'GitHub Mirror Proxy',
+    'githubProxySubtitle': 'Accelerate update checks and installer downloads',
+    'githubProxyPreset': 'Mirror Preset',
+    'githubProxyCustom': 'Custom Mirror URL',
+    'githubProxyCustomHint': 'e.g. https://gh-proxy.org/',
+    'githubProxyCustomOption': 'Custom',
+    'githubProxySaved': 'GitHub mirror proxy saved',
+    'githubProxyReset': 'GitHub mirror proxy reset to default',
+    'githubProxyInvalidUrl': 'Please enter a valid http/https mirror URL',
   };
 }

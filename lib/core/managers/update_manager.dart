@@ -223,7 +223,10 @@ class UpdateManager {
           }
         });
       } else {
-        throw Exception('下载失败');
+        final detail = _updateService.lastError;
+        throw Exception(
+          detail != null && detail.isNotEmpty ? '下载失败 ($detail)' : '下载失败',
+        );
       }
     } catch (e) {
       ServiceLocator.log.d('UPDATE_MANAGER: 下载失败: $e');
@@ -304,7 +307,12 @@ class UpdateManager {
       if (file != null) await _discardDownload(file);
       return;
     }
-    if (file == null) throw StateError('下载失败');
+    if (file == null) {
+      final detail = _updateService.lastError;
+      throw StateError(
+        detail != null && detail.isNotEmpty ? '下载失败 ($detail)' : '下载失败',
+      );
+    }
 
     final install = await showDialog<bool>(
       context: context,
