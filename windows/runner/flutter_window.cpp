@@ -115,6 +115,8 @@ bool FlutterWindow::OnCreate() {
                                     : nullptr;
           result->Success(flutter::EncodableValue(
               enabled && playback_fullscreen_.Set(GetHandle(), *enabled)));
+        } else if (call.method_name() == "getProcessAudioPeak") {
+          result->Success(flutter::EncodableValue(audio_meter_.GetPeakLevel()));
         } else {
           result->NotImplemented();
         }
@@ -133,6 +135,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  audio_meter_.Reset();
   playback_fullscreen_.Reset();
   window_channel_.reset();
   if (flutter_controller_) {

@@ -39,12 +39,75 @@ void main() {
     await ServiceLocator.prefs.clear();
   });
 
-  test('AudioNormalizer produces tuned dynaudnorm filter when enabled', () {
-    expect(
-      AudioNormalizer.mpvFilterValue(true),
-      contains('dynaudnorm='),
+  test('LoudnessGainTracker attenuates loud channels, lifts quiet ones, and ignores silence', () {
+    final tracker = LoudnessGainTracker();
+    tracker.reset(fastAdapt: true);
+
+    // Simulate loud channel (raw peak ~0.80, e.g. cctv8k at -12 dB)
+    var gain = 1.0;
+    for (var i = 0; i < 40; i++) {
+      final measuredPeak = (0.80 * gain).clamp(0.0, 1.0);
+      gain = tracker.update(
+        measuredPeak: measuredPeak,
+        appliedLinearScale: gain,
+        dtSeconds: 0.06,
+      );
+    }
+    expect(gain, lessThan(0.65));
+    expect(gain, greaterThanOrEqualTo(LoudnessGainTracker.minGain));
+
+    // Switch channel -> resets gain to 1.0 and adapts fast to quiet channel (raw peak ~0.18, e.g. cctv4k)
+    tracker.reset(fastAdapt: true);
+    expect(tracker.currentGain, 1.0);
+    gain = 1.0;
+    for (var i = 0; i < 60; i++) {
+      final measuredPeak = (0.18 * gain).clamp(0.0, 1.0);
+      gain = tracker.update(
+        measuredPeak: measuredPeak,
+        appliedLinearScale: gain,
+        dtSeconds: 0.06,
+      );
+    }
+    expect(gain, greaterThan(1.5));
+    expect(gain, lessThanOrEqualTo(LoudnessGainTracker.maxGain));
+
+    // Near-silence must NOT boost background hiss
+    final gainBeforeSilence = gain;
+    for (var i = 0; i < 20; i++) {
+      gain = tracker.update(
+        measuredPeak: 0.002 * gain,
+        appliedLinearScale: gain,
+        dtSeconds: 0.06,
+      );
+    }
+    expect(gain, closeTo(gainBeforeSilence, 0.001));
+  });
+
+  test('WindowsLoudnessController polls peak meter and resets cleanly when disabled', () async {
+    var fakeRawPeak = 0.80;
+    final gains = <double>[];
+    var currentScale = 1.0;
+    final controller = WindowsLoudnessController(
+      isActive: () => true,
+      getAppliedLinearScale: () => currentScale,
+      onGainChanged: (g) {
+        gains.add(g);
+        currentScale = g;
+      },
+      readPeak: () async => (fakeRawPeak * currentScale).clamp(0.0, 1.0),
     );
-    expect(AudioNormalizer.mpvFilterValue(false), isEmpty);
+    addTearDown(controller.dispose);
+
+    controller.setEnabled(true);
+    for (var i = 0; i < 25; i++) {
+      await controller.pollOnceForTesting();
+    }
+    expect(gains, isNotEmpty);
+    expect(controller.currentGain, lessThan(0.75));
+
+    controller.setEnabled(false);
+    expect(controller.currentGain, 1.0);
+    expect(gains.last, 1.0);
   });
 
   test('SettingsProvider persists and resets volumeNormalization', () async {

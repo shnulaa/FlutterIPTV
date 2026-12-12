@@ -3,6 +3,7 @@ package com.flutteriptv.flutter_iptv
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.media.audiofx.DynamicsProcessing
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -32,6 +33,7 @@ class MainActivity : FlutterFragmentActivity() {
     private var playerMethodChannel: MethodChannel? = null
     private var activePlayerSessionId: Long = 0L
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var mobileDynamicsProcessing: DynamicsProcessing? = null
 
     private lateinit var backPressedCallback: OnBackPressedCallback
 
@@ -332,6 +334,11 @@ class MainActivity : FlutterFragmentActivity() {
                 "closeMultiScreen" -> {
                     hideMultiScreenFragment()
                     result.success(true)
+                }
+                "setMobileVolumeNormalization" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    val ok = setMobileVolumeNormalization(enabled)
+                    result.success(ok)
                 }
                 else -> result.notImplemented()
             }
@@ -887,7 +894,80 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    private fun setMobileVolumeNormalization(enabled: Boolean): Boolean {
+        if (isAndroidTV()) return true
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+        return try {
+            if (!enabled) {
+                mobileDynamicsProcessing?.enabled = false
+                mobileDynamicsProcessing?.release()
+                mobileDynamicsProcessing = null
+                true
+            } else {
+                if (mobileDynamicsProcessing == null) {
+                    val mbc = DynamicsProcessing.Mbc(
+                        /* inUse = */ true,
+                        /* enabled = */ true,
+                        /* bandCount = */ 1
+                    ).apply {
+                        setBand(
+                            0,
+                            DynamicsProcessing.MbcBand(
+                                /* enabled = */ true,
+                                /* cutoffFrequency = */ 20_000f,
+                                /* attackTime = */ 35f,
+                                /* releaseTime = */ 400f,
+                                /* ratio = */ 3.0f,
+                                /* threshold = */ -22f,
+                                /* kneeWidth = */ 6f,
+                                /* noiseGateThreshold = */ -50f,
+                                /* expanderRatio = */ 1.0f,
+                                /* preGain = */ 4f,
+                                /* postGain = */ 2f
+                            )
+                        )
+                    }
+                    val limiter = DynamicsProcessing.Limiter(
+                        /* inUse = */ true,
+                        /* enabled = */ true,
+                        /* linkGroup = */ 0,
+                        /* attackTime = */ 2f,
+                        /* releaseTime = */ 80f,
+                        /* ratio = */ 10f,
+                        /* threshold = */ -1.5f,
+                        /* postGain = */ 0f
+                    )
+                    val config = DynamicsProcessing.Config.Builder(
+                        DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                        /* channelCount = */ 2,
+                        /* preEqInUse = */ false,
+                        /* preEqBandCount = */ 0,
+                        /* mbcInUse = */ true,
+                        /* mbcBandCount = */ 1,
+                        /* postEqInUse = */ false,
+                        /* postEqBandCount = */ 0,
+                        /* limiterInUse = */ true
+                    )
+                        .setMbcAllChannelsTo(mbc)
+                        .setLimiterAllChannelsTo(limiter)
+                        .build()
+                    mobileDynamicsProcessing = DynamicsProcessing(0, 0, config)
+                }
+                mobileDynamicsProcessing?.enabled = true
+                true
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "setMobileVolumeNormalization($enabled) unavailable: ${e.message}")
+            try {
+                mobileDynamicsProcessing?.release()
+            } catch (_: Exception) {}
+            mobileDynamicsProcessing = null
+            false
+        }
+    }
+
     override fun onDestroy() {
+        setMobileVolumeNormalization(false)
         setMulticastLock(false)
         super.onDestroy()
     }

@@ -118,6 +118,13 @@ class MultiScreenProvider extends ChangeNotifier {
   double _volume = 1.0;
   int _volumeBoostDb = 0;
   bool _volumeNormalization = false;
+  late final WindowsLoudnessController _windowsLoudness =
+      WindowsLoudnessController(
+    isActive: () =>
+        !_disposed && activeScreen.isPlaying && activeScreen.player != null,
+    getAppliedLinearScale: _getEffectiveLinearScale,
+    onGainChanged: (_) => _applyVolumeToActiveScreen(),
+  );
 
   List<ScreenPlayerState> get screens => _screens;
   int get activeScreenIndex => _activeScreenIndex;
@@ -144,28 +151,17 @@ class MultiScreenProvider extends ChangeNotifier {
     _volumeBoostDb = volumeBoostDb;
     _volumeNormalization = volumeNormalization ??
         (ServiceLocator.prefs.getBool('volume_normalization') ?? false);
+    _windowsLoudness.setEnabled(_volumeNormalization);
     _applyVolumeToActiveScreen();
-    for (var i = 0; i < _screens.length; i++) {
-      _applyAudioNormalizationToScreen(i);
-    }
   }
 
   /// Enable or disable real-time loudness normalization on the active split-screen player.
   void setVolumeNormalization(bool enabled) {
     if (_volumeNormalization == enabled) return;
     _volumeNormalization = enabled;
-    for (var i = 0; i < _screens.length; i++) {
-      _applyAudioNormalizationToScreen(i);
-    }
+    _windowsLoudness.setEnabled(enabled);
+    _applyVolumeToActiveScreen();
     notifyListeners();
-  }
-
-  void _applyAudioNormalizationToScreen(int screenIndex) {
-    final player = _screens[screenIndex].player;
-    if (player == null) return;
-    final shouldNormalize =
-        _volumeNormalization && screenIndex == _activeScreenIndex;
-    unawaited(AudioNormalizer.applyToPlayer(player, shouldNormalize));
   }
 
   void updatePlaybackConfig({
@@ -214,16 +210,17 @@ class MultiScreenProvider extends ChangeNotifier {
     }
   }
   
-  // 计算有效音量（包含增强）
-  double _getEffectiveVolume() {
-    if (_volumeBoostDb == 0) {
-      return _volume * 100;
-    }
-    // 将 dB 转换为线性增益
-    final boostFactor = math.pow(10, _volumeBoostDb / 20);
-    return (_volume * boostFactor * 100).clamp(0, 200);
+  // 计算有效音量线性倍率（包含增强与声音平衡）
+  double _getEffectiveLinearScale() {
+    final boostFactor =
+        _volumeBoostDb == 0 ? 1.0 : math.pow(10, _volumeBoostDb / 20).toDouble();
+    final normGain = _volumeNormalization ? _windowsLoudness.currentGain : 1.0;
+    return (_volume * boostFactor * normGain).clamp(0.0, 3.0);
   }
-  
+
+  // 计算有效音量（0..300）
+  double _getEffectiveVolume() => _getEffectiveLinearScale() * 100.0;
+
   // 应用音量到活动屏幕
   void _applyVolumeToActiveScreen() {
     final screen = _screens[_activeScreenIndex];
@@ -243,14 +240,13 @@ class MultiScreenProvider extends ChangeNotifier {
       }
 
       _activeScreenIndex = index;
+      _windowsLoudness.onStreamChanged();
 
       // 取消静音新的活动屏幕（使用有效音量，包含音量增强）
       final newScreen = _screens[_activeScreenIndex];
       if (newScreen.player != null) {
         newScreen.player!.setVolume(_getEffectiveVolume());
       }
-      _applyAudioNormalizationToScreen(previousIndex);
-      _applyAudioNormalizationToScreen(_activeScreenIndex);
 
       ServiceLocator.log.d('MultiScreenProvider: Active screen changed to $index');
       notifyListeners();
@@ -316,6 +312,9 @@ class MultiScreenProvider extends ChangeNotifier {
     screen.channel = channel;
     screen._pendingHistory = !skipHistory || (sameChannel && screen._pendingHistory);
     screen._resetMediaInfo();
+    if (index == _activeScreenIndex) {
+      _windowsLoudness.onStreamChanged();
+    }
     notifyListeners();
     if (!_isCurrent(index, screen, request)) return;
     try {
@@ -369,6 +368,9 @@ class MultiScreenProvider extends ChangeNotifier {
       if (!isCurrentPlayer()) return;
       screen.isPlaying = playing;
       if (playing) _applyVolumeToScreen(index);
+      if (index == _activeScreenIndex) {
+        _windowsLoudness.syncPlaybackActive();
+      }
       _recordHistoryIfReady(screen);
       notifyListeners();
     });
@@ -611,6 +613,7 @@ class MultiScreenProvider extends ChangeNotifier {
     screen.isSoftwareDecoding = effectiveSoftware;
     screen.softwareFallbackAttempted = effectiveSoftware;
     _listenToScreen(screenIndex, screen, player);
+    unawaited(AudioNormalizer.configurePlayerHeadroom(player));
     return player;
   }
 
@@ -664,7 +667,6 @@ class MultiScreenProvider extends ChangeNotifier {
       final targetVolume = screenIndex == _activeScreenIndex ? _getEffectiveVolume() : 0.0;
       ServiceLocator.log.d('MultiScreenProvider: _applyVolumeToScreen - screen=$screenIndex, active=$_activeScreenIndex, volume=$targetVolume');
       screen.player!.setVolume(targetVolume);
-      _applyAudioNormalizationToScreen(screenIndex);
     }
   }
   
@@ -697,6 +699,7 @@ class MultiScreenProvider extends ChangeNotifier {
         setActiveScreen(next);
         return;
       }
+      _windowsLoudness.syncPlaybackActive();
     }
     notifyListeners();
   }
@@ -708,6 +711,7 @@ class MultiScreenProvider extends ChangeNotifier {
       _screens[index] = ScreenPlayerState();
     }
     _activeScreenIndex = 0;
+    _windowsLoudness.syncPlaybackActive();
     notifyListeners();
     await Future.wait(oldScreens.map((screen) => screen.dispose()));
   }
@@ -716,6 +720,7 @@ class MultiScreenProvider extends ChangeNotifier {
     for (final screen in _screens) {
       unawaited(screen.dispose(keepChannel: true));
     }
+    _windowsLoudness.syncPlaybackActive();
     notifyListeners();
   }
 
@@ -859,6 +864,7 @@ class MultiScreenProvider extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _windowsLoudness.dispose();
     for (final screen in _screens) {
       unawaited(screen.dispose());
     }

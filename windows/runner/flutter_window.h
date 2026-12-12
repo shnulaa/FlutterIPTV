@@ -7,6 +7,7 @@
 #include <flutter/standard_method_codec.h>
 
 #include <memory>
+#include "audio_meter.h"
 #include "playback_window.h"
 #include "win32_window.h"
 
@@ -26,6 +27,7 @@ class FlutterWindow : public Win32Window {
 
  private:
   PlaybackFullscreen playback_fullscreen_;
+  ProcessAudioMeter audio_meter_;
 
   // The project to run.
   flutter::DartProject project_;

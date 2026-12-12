@@ -56,6 +56,13 @@ class PlayerProvider extends ChangeNotifier {
   bool _controlsVisible = true;
   int _volumeBoostDb = 0;
   bool _volumeNormalization = false;
+  late final WindowsLoudnessController _windowsLoudness =
+      WindowsLoudnessController(
+    isActive: () =>
+        !_isDisposed && isPlaying && !_isMuted && _mediaKitPlayer != null,
+    getAppliedLinearScale: _computeEffectiveLinearScale,
+    onGainChanged: (_) => _applyVolume(),
+  );
 
   int _retryCount = 0;
   static const int _maxRetries = 2;
@@ -166,7 +173,9 @@ class PlayerProvider extends ChangeNotifier {
         error.contains('seek in this stream') ||
         error.contains('Error decoding audio') ||
         error.contains('audio decoder') ||
-        error.contains('Audio decoding')) {
+        error.contains('Audio decoding') ||
+        error.contains('Audio filter') ||
+        error.contains('audio filter')) {
       return;
     }
     if (_retryTimer != null || _errorDisplayed || _state == PlayerState.error) {
@@ -198,6 +207,7 @@ class PlayerProvider extends ChangeNotifier {
     _error = error;
     _fallbackTimer?.cancel();
     _stablePlaybackTimer?.cancel();
+    _windowsLoudness.syncPlaybackActive();
     notifyListeners();
   }
 
@@ -396,6 +406,7 @@ class PlayerProvider extends ChangeNotifier {
 
     _videoController = VideoController(_mediaKitPlayer!, configuration: config);
     _setupMediaKitListeners(_mediaKitPlayer!);
+    unawaited(AudioNormalizer.configurePlayerHeadroom(_mediaKitPlayer));
     _volumeNormalization = prefs.getBool('volume_normalization') ?? false;
     _applyVolumeNormalization();
 
@@ -685,6 +696,7 @@ class PlayerProvider extends ChangeNotifier {
       _stablePlaybackTimer?.cancel();
       _fallbackTimer?.cancel();
     }
+    _windowsLoudness.syncPlaybackActive();
     return true;
   }
 
@@ -865,6 +877,7 @@ class PlayerProvider extends ChangeNotifier {
     _userSelectedAudioTrack = false;
     _autoSelectedHealthyAudioTrack = false;
     _audioDecodeFallbackAttempted = false;
+    _windowsLoudness.onStreamChanged();
     return _playbackRequest;
   }
 
@@ -1101,6 +1114,7 @@ class PlayerProvider extends ChangeNotifier {
       _volume = _volumeBeforeMute;
     }
     _applyVolume();
+    _windowsLoudness.syncPlaybackActive();
     notifyListeners();
   }
 
@@ -1111,7 +1125,7 @@ class PlayerProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Enable or disable real-time loudness normalization (`libmpv` `dynaudnorm`).
+  /// Enable or disable real-time loudness normalization.
   void setVolumeNormalization(bool enabled) {
     if (_volumeNormalization == enabled) return;
     _volumeNormalization = enabled;
@@ -1124,32 +1138,32 @@ class PlayerProvider extends ChangeNotifier {
     final prefs = ServiceLocator.prefs;
     _volumeBoostDb = prefs.getInt('volume_boost') ?? 0;
     _volumeNormalization = prefs.getBool('volume_normalization') ?? false;
-    _applyVolume();
     _applyVolumeNormalization();
   }
 
   void _applyVolumeNormalization() {
     if (_useNativePlayer) return;
+    _windowsLoudness.setEnabled(_volumeNormalization);
     unawaited(
-      AudioNormalizer.applyToPlayer(_mediaKitPlayer, _volumeNormalization),
+      AudioNormalizer.setAndroidMobileNormalization(_volumeNormalization),
     );
+    _applyVolume();
   }
 
-  /// Calculate and apply the effective volume with boost
+  double _computeEffectiveLinearScale() {
+    if (_isMuted) return 0.0;
+    // Convert dB to linear multiplier: multiplier = 10^(dB/20)
+    final multiplier = math.pow(10, _volumeBoostDb / 20.0).toDouble();
+    final normGain = _volumeNormalization ? _windowsLoudness.currentGain : 1.0;
+    return (_volume * multiplier * normGain).clamp(0.0, 3.0);
+  }
+
+  /// Calculate and apply the effective volume with boost & loudness normalization
   void _applyVolume() {
     if (_useNativePlayer) return; // TV 端由原生播放器处理
 
-    if (_isMuted) {
-      _mediaKitPlayer?.setVolume(0);
-      return;
-    }
-
-    // Convert dB to linear multiplier: multiplier = 10^(dB/20)
-    final multiplier = math.pow(10, _volumeBoostDb / 20.0);
-    final effectiveVolume =
-        (_volume * multiplier).clamp(0.0, 2.0); // Allow up to 2x volume
-
-    // media_kit uses 0-100 scale, but can go higher for boost
+    final effectiveVolume = _computeEffectiveLinearScale();
+    // media_kit uses 0-100 scale, with volume-max raised to 300 for boost/normalization
     _mediaKitPlayer?.setVolume(effectiveVolume * 100);
   }
 
@@ -1268,6 +1282,10 @@ class PlayerProvider extends ChangeNotifier {
   @override
   void dispose() {
     _isDisposed = true;
+    _windowsLoudness.dispose();
+    if (_volumeNormalization) {
+      unawaited(AudioNormalizer.setAndroidMobileNormalization(false));
+    }
     _invalidatePlayback();
     _mediaKitPlayer?.dispose();
     super.dispose();
