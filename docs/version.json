@@ -1,23 +1,23 @@
 {
-  "version": "1.5.41",
-  "build": 201,
+  "version": "1.5.42",
+  "build": 202,
   "releaseDate": "2026-12-12",
   "assets": {
-    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.41/flutteriptv-Windows-x64-Setup.exe",
+    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.42/flutteriptv-Windows-x64-Setup.exe",
     "android_mobile": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.41/flutteriptv-Android-Mobile-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.41/flutteriptv-Android-Mobile-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.41/flutteriptv-Android-Mobile-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.42/flutteriptv-Android-Mobile-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.42/flutteriptv-Android-Mobile-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.42/flutteriptv-Android-Mobile-x86_64.apk"
     },
     "android_tv": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.41/flutteriptv-AndroidTV-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.41/flutteriptv-AndroidTV-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.41/flutteriptv-AndroidTV-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.42/flutteriptv-AndroidTV-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.42/flutteriptv-AndroidTV-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.42/flutteriptv-AndroidTV-x86_64.apk"
     }
   },
   "changelog": {
-    "zh": "- 去除 TV 端首页频道卡片上的回看节目单图标，界面与遥控器焦点切换更清爽。\n- 修复大体积 EPG XMLTV 解析卡死及下载超时过短导致节目单无法显示的问题，完整支持 .xml / .xml.gz 格式。\n- 默认 EPG 地址调整为 https://epg.zsdc.eu.org/t.xml.gz，支持在设置中自由修改或一键重置，并移除已停用域名。",
-    "en": "- Removed the programme guide shortcut icon from TV home screen channel cards.\n- Fixed slow/stalled XMLTV EPG parsing and overly tight download timeout, with full .xml and .xml.gz support.\n- Set default EPG URL to https://epg.zsdc.eu.org/t.xml.gz (editable and resettable in Settings) and removed the retired custom domain."
+    "zh": "- 设置中新增「GitHub 镜像代理」选项（默认 gh-proxy.org，内置多个实测可用国内镜像并支持自定义），修复 Windows 在线更新检查与下载报错（HttpException），支持多镜像自动回退。\n- 优化回看校验与模板解析：支持 MPEG-TS/FLV/MP4 直出流、无 PROGRAM-DATE-TIME/ENDLIST 的滑动窗口与从头看 HLS、RTSP 回看及更丰富的 catchup 占位符与模式，避免误杀可用回看源。\n- 全面优化电视台名称与 EPG 匹配规则：修复 CCTV4K/8K 冲突、CCTV4 亚洲/欧洲/美洲覆盖、纯数字 tvg-id 串台及凤凰卫视/BRTV/NewTV/繁简体等匹配问题。\n- 默认 EPG 切换为国内 Gitee 高速 7 天回看源（erw.xml.gz），加载速度大幅提升。",
+    "en": "- Added configurable GitHub Mirror Proxy in Settings (default gh-proxy.org with multiple verified mirrors and custom URL support) and fixed Windows online update HttpException with automatic multi-mirror failover.\n- Relaxed and improved catchup archive validation and template parsing: supports direct MPEG-TS/FLV/MP4 streams, sliding-window/start-over HLS without PROGRAM-DATE-TIME/ENDLIST, RTSP catchup, and extended catchup modes/placeholders.\n- Overhauled TV channel name to EPG matching: fixes CCTV4K/8K collisions, CCTV4 regional overwrites, numeric tvg-id cross-channel mismatches, and adds Traditional/Simplified Chinese, BRTV, Phoenix TV, NewTV, and common alias normalization.\n- Switched default EPG source to domestic Gitee erw.xml.gz (7-day catchup) for faster, more reliable loading."
   },
   "minVersion": "1.0.0"
 }
