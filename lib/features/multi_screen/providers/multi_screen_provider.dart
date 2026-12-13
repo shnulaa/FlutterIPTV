@@ -9,6 +9,7 @@ import '../../../core/models/channel.dart';
 import '../../../core/services/service_locator.dart';
 import '../../../core/utils/audio_normalizer.dart';
 import '../../../core/utils/audio_track_selector.dart';
+import '../../../core/utils/stream_reachability.dart';
 import '../../../core/utils/stream_seekability_detector.dart';
 import '../../settings/providers/settings_provider.dart';
 
@@ -29,6 +30,7 @@ class ScreenPlayerState {
   int? _openingRequest;
   int? _recoveringRequest;
   bool _pendingHistory = false;
+  String? activeStreamUrl;
   
   // 视频信息
   int videoWidth = 0;
@@ -49,6 +51,7 @@ class ScreenPlayerState {
   ScreenPlayerState();
 
   void _resetMediaInfo() {
+    activeStreamUrl = null;
     position = Duration.zero;
     duration = Duration.zero;
     seekability.reset(channel: channel);
@@ -87,18 +90,24 @@ class ScreenPlayerState {
 }
 
 class MultiScreenProvider extends ChangeNotifier {
-  MultiScreenProvider({Future<String> Function(String url)? resolveUrl})
-      : _resolveUrl = resolveUrl ?? _resolveStreamUrl,
+  MultiScreenProvider({
+    Future<String> Function(String url)? resolveUrl,
+    Future<StreamReachabilityResult> Function(String url)? probeSocketUrl,
+  })  : _resolveUrl = resolveUrl ?? _resolveStreamUrl,
+        _probeSocketUrl = probeSocketUrl ?? StreamReachability.probeSocketUrl,
         _createTestPlayer = null;
 
   @visibleForTesting
   MultiScreenProvider.withPlayers({
     required Future<String> Function(String) resolveUrl,
     required Player Function(bool software) createPlayer,
+    Future<StreamReachabilityResult> Function(String)? probeSocketUrl,
   })  : _resolveUrl = resolveUrl,
+        _probeSocketUrl = probeSocketUrl ?? StreamReachability.probeSocketUrl,
         _createTestPlayer = createPlayer;
 
   final Future<String> Function(String url) _resolveUrl;
+  final Future<StreamReachabilityResult> Function(String url) _probeSocketUrl;
   final Player Function(bool software)? _createTestPlayer;
   bool _disposed = false;
 
@@ -326,17 +335,39 @@ class MultiScreenProvider extends ChangeNotifier {
           screen.audioTrackOverridden = false;
           await oldPlayer.dispose();
         } else {
-          await oldPlayer.stop();
+          await oldPlayer.stop().timeout(
+            const Duration(seconds: 2),
+            onTimeout: () {},
+          );
         }
       }
       if (!_isCurrent(index, screen, request)) return;
       final resolvedUrl = await _resolveUrl(playUrl);
       if (!_isCurrent(index, screen, request)) return;
 
+      if (StreamReachability.isSocketStreamUrl(resolvedUrl)) {
+        final reach = await _probeSocketUrl(resolvedUrl);
+        if (!_isCurrent(index, screen, request)) return;
+        if (!reach.reachable) {
+          ServiceLocator.log.w(
+            'MultiScreen[$index]: 流主机不可达 (${reach.elapsedMs}ms): $resolvedUrl -> ${reach.error}',
+            tag: 'MultiScreenProvider',
+          );
+          await _recoverPlayback(
+            index,
+            screen,
+            request,
+            '无法连接服务器: ${reach.error ?? "网络不可达"}',
+          );
+          return;
+        }
+      }
+
       final player = screen.player ??
           _createPlayerForScreen(index, useSoftwareDecoding: useSoftwareDecoding);
       _applyVolumeToScreen(index);
       screen._openingRequest = request;
+      screen.activeStreamUrl = resolvedUrl;
       screen.seekability.reset(channel: channel, url: resolvedUrl);
       if (screen.audioTrackOverridden) {
         screen.audioTrackOverridden = false;
@@ -345,6 +376,8 @@ class MultiScreenProvider extends ChangeNotifier {
         } catch (_) {}
         if (!_isCurrent(index, screen, request)) return;
       }
+      await StreamReachability.configureMpvDemuxerOptions(player, resolvedUrl);
+      if (!_isCurrent(index, screen, request)) return;
       final userAgent =
           ServiceLocator.settings?.userAgent ?? SettingsProvider.defaultUserAgent;
       await player.open(Media(resolvedUrl, httpHeaders: {'User-Agent': userAgent}));
@@ -455,6 +488,12 @@ class MultiScreenProvider extends ChangeNotifier {
     });
     player.stream.error.listen((error) {
       if (error.isEmpty || !isCurrentPlayer()) return;
+      if (StreamReachability.isStaleForeignHostError(
+        error,
+        screen.activeStreamUrl,
+      )) {
+        return;
+      }
       if (AudioTrackSelector.isAudioDecodeError(error)) {
         if (!screen.userSelectedAudioTrack &&
             !screen.audioDecodeFallbackAttempted) {
@@ -653,9 +692,16 @@ class MultiScreenProvider extends ChangeNotifier {
         useSoftwareDecoding: screen.player == null && screen.isSoftwareDecoding,
       );
     } else {
+      final activePlayer = screen.player;
+      final hadOpenStream = screen._openingRequest != null;
+      screen._openingRequest = null;
+      screen.activeStreamUrl = null;
       screen.error = error;
       screen.isPlaying = false;
       screen.isLoading = false;
+      if (hadOpenStream && activePlayer != null) {
+        unawaited(activePlayer.stop().catchError((_) {}));
+      }
       notifyListeners();
     }
   }

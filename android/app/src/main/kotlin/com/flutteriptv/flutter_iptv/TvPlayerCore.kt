@@ -21,15 +21,21 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
+import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
+import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URLDecoder
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
@@ -43,6 +49,68 @@ import kotlin.math.pow
 object TvPlayerCore {
     private const val TAG = "TvPlayerCore"
     const val DEFAULT_USER_AGENT = "Wget/1.21.3"
+    private const val RTSP_CONNECT_TIMEOUT_MS = 3_000
+    private const val RTSP_TIMEOUT_MS = 5_000L
+
+    /**
+     * Bounded TCP connect SocketFactory for Media3 RtspClient.
+     * Media3's default SocketFactory calls Socket(host, port) synchronously on
+     * ExoPlayer's single playback thread without a connect timeout, which can
+     * freeze channel switching for ~1-2 minutes when an RTSP camera is unreachable.
+     */
+    private class TimeoutSocketFactory(
+        private val connectTimeoutMs: Int = RTSP_CONNECT_TIMEOUT_MS
+    ) : SocketFactory() {
+        override fun createSocket(): Socket = Socket()
+
+        override fun createSocket(host: String, port: Int): Socket =
+            connectWithTimeout(InetSocketAddress(host, port))
+
+        override fun createSocket(
+            host: String,
+            port: Int,
+            localHost: InetAddress,
+            localPort: Int
+        ): Socket = connectWithTimeout(
+            InetSocketAddress(host, port),
+            InetSocketAddress(localHost, localPort)
+        )
+
+        override fun createSocket(host: InetAddress, port: Int): Socket =
+            connectWithTimeout(InetSocketAddress(host, port))
+
+        override fun createSocket(
+            address: InetAddress,
+            port: Int,
+            localAddress: InetAddress,
+            localPort: Int
+        ): Socket = connectWithTimeout(
+            InetSocketAddress(address, port),
+            InetSocketAddress(localAddress, localPort)
+        )
+
+        private fun connectWithTimeout(
+            remote: InetSocketAddress,
+            local: InetSocketAddress? = null
+        ): Socket {
+            val socket = Socket()
+            try {
+                if (local != null) {
+                    socket.bind(local)
+                }
+                socket.connect(remote, connectTimeoutMs)
+                return socket
+            } catch (e: IOException) {
+                try {
+                    socket.close()
+                } catch (_: Exception) {
+                }
+                throw e
+            }
+        }
+    }
+
+    private val rtspSocketFactory: SocketFactory = TimeoutSocketFactory(RTSP_CONNECT_TIMEOUT_MS)
 
     data class ParsedStreamUrl(
         val url: String,
@@ -170,6 +238,23 @@ object TvPlayerCore {
         return builder.build()
     }
 
+    fun isRtspUrl(url: String): Boolean {
+        val clean = parseStreamUrl(url).url.lowercase()
+        return clean.startsWith("rtsp://") || clean.startsWith("rtsps://")
+    }
+
+    fun createRtspMediaSource(
+        resolvedUrl: String,
+        userAgent: String = DEFAULT_USER_AGENT,
+        mimeType: String? = null
+    ): MediaSource {
+        return RtspMediaSource.Factory()
+            .setSocketFactory(rtspSocketFactory)
+            .setTimeoutMs(RTSP_TIMEOUT_MS)
+            .setUserAgent(userAgent)
+            .createMediaSource(buildMediaItem(resolvedUrl, mimeType))
+    }
+
     fun createMediaSource(
         context: Context,
         resolvedUrl: String,
@@ -177,6 +262,9 @@ object TvPlayerCore {
         extraHeaders: Map<String, String>,
         mimeType: String? = null
     ): MediaSource {
+        if (isRtspUrl(resolvedUrl)) {
+            return createRtspMediaSource(resolvedUrl, userAgent, mimeType)
+        }
         return createMediaSourceFactory(context, userAgent, extraHeaders)
             .createMediaSource(buildMediaItem(resolvedUrl, mimeType))
     }

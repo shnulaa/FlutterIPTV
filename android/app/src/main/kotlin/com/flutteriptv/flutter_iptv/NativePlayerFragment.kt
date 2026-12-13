@@ -2073,7 +2073,8 @@ class NativePlayerFragment : Fragment() {
     private fun handlePlaybackFailure(
         reason: String,
         error: PlaybackException?,
-        isTransient: Boolean
+        isTransient: Boolean,
+        allowRetry: Boolean = true
     ) {
         val myVerificationId = currentVerificationId
         val sources = getCurrentSources()
@@ -2114,6 +2115,7 @@ class NativePlayerFragment : Fragment() {
         }
 
         val maxRetriesForCurrent = when {
+            !allowRetry -> 0
             !hasMulti -> MAX_RETRIES_SINGLE
             !isTransient || isAutoSwitching -> 0
             else -> 1
@@ -2137,6 +2139,9 @@ class NativePlayerFragment : Fragment() {
         }
 
         if (!hasMulti) {
+            cancelBufferingTimeout()
+            player?.stop()
+            player?.clearMediaItems()
             showError("播放失败: $reason")
             updateStatus("Offline")
             return
@@ -2259,7 +2264,7 @@ class NativePlayerFragment : Fragment() {
             NativeLogger.d(TAG, ">>> 使用播放地址: $resolvedUrl (mime=${mimeType ?: "auto"})")
             val playStartTime = System.currentTimeMillis()
 
-            if (parsed.headers.isNotEmpty() || parsed.userAgent != userAgent) {
+            if (TvPlayerCore.isRtspUrl(resolvedUrl) || parsed.headers.isNotEmpty() || parsed.userAgent != userAgent) {
                 val mediaSource = TvPlayerCore.createMediaSource(
                     context = ctx,
                     resolvedUrl = resolvedUrl,
@@ -2293,6 +2298,32 @@ class NativePlayerFragment : Fragment() {
                 useCache = !forceFreshRedirect,
                 userAgent = parsed.userAgent
             )
+            if (expectedVerificationId != currentVerificationId) return@execute
+
+            if (RedirectResolver.isSocketStreamProtocol(resolved.url)) {
+                val reach = RedirectResolver.checkSocketReachable(resolved.url)
+                if (expectedVerificationId != currentVerificationId) return@execute
+                if (!reach.available) {
+                    NativeLogger.w(
+                        TAG,
+                        ">>> 流主机不可达 (${reach.reason}, ${reach.latencyMs}ms): ${resolved.url}"
+                    )
+                    activity?.runOnUiThread {
+                        if (expectedVerificationId != currentVerificationId || !isAdded || view == null) {
+                            return@runOnUiThread
+                        }
+                        cancelBufferingTimeout()
+                        handlePlaybackFailure(
+                            reason = "无法连接服务器 (${reach.reason})",
+                            error = null,
+                            isTransient = false,
+                            allowRetry = false
+                        )
+                    }
+                    return@execute
+                }
+            }
+
             val effectiveMimeType = preResolvedMimeType ?: resolved.mimeType
             val redirectTime = System.currentTimeMillis() - redirectStartTime
             NativeLogger.d(

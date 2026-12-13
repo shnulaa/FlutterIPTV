@@ -12,6 +12,7 @@ import '../../../core/services/channel_test_service.dart';
 import '../../../core/services/log_service.dart';
 import '../../../core/utils/audio_normalizer.dart';
 import '../../../core/utils/audio_track_selector.dart';
+import '../../../core/utils/stream_reachability.dart';
 import '../../../core/utils/stream_seekability_detector.dart';
 import '../../settings/providers/settings_provider.dart';
 
@@ -67,9 +68,11 @@ class PlayerProvider extends ChangeNotifier {
   int _retryCount = 0;
   static const int _maxRetries = 2;
   final Future<String> Function(String) _resolveUrl;
+  final Future<StreamReachabilityResult> Function(String) _probeSocketUrl;
   int _playbackRequest = 0;
   int? _streamRequest;
   String? _requestedUrl;
+  String? _activeStreamUrl;
   Future<void> _pendingStop = Future<void>.value();
   Timer? _retryTimer;
   Timer? _startupTimer;
@@ -166,7 +169,7 @@ class PlayerProvider extends ChangeNotifier {
 
   bool _errorDisplayed = false; // 标记错误是否已被显示
 
-  void _setError(String error) {
+  void _setError(String error, {bool allowRetry = true}) {
     // Live streams may reject seeks, and partial audio decode warnings are non-fatal.
     if (error.contains('seekable') ||
         error.contains('Cannot seek') ||
@@ -184,7 +187,7 @@ class PlayerProvider extends ChangeNotifier {
     _startupTimer?.cancel();
 
     final channel = _currentChannel;
-    if (channel != null && _retryCount < _maxRetries) {
+    if (allowRetry && channel != null && _retryCount < _maxRetries) {
       final request = _playbackRequest;
       _retryCount++;
       _retryTimer = Timer(const Duration(milliseconds: 500), () {
@@ -203,10 +206,16 @@ class PlayerProvider extends ChangeNotifier {
       return;
     }
 
+    final hadOpenStream = _streamRequest != null;
+    _streamRequest = null;
+    _activeStreamUrl = null;
     _state = PlayerState.error;
     _error = error;
     _fallbackTimer?.cancel();
     _stablePlaybackTimer?.cancel();
+    if (hadOpenStream && _mediaKitPlayer != null) {
+      _pendingStop = _stopMedia(_mediaKitPlayer!);
+    }
     _windowsLoudness.syncPlaybackActive();
     notifyListeners();
   }
@@ -270,6 +279,7 @@ class PlayerProvider extends ChangeNotifier {
   PlayerProvider()
       : _resolveUrl =
             ((url) => ServiceLocator.redirectCache.resolveRealPlayUrl(url)),
+        _probeSocketUrl = StreamReachability.probeSocketUrl,
         _createTestSoftwarePlayer = null {
     if (!_useNativePlayer) _initMediaKitPlayer();
   }
@@ -278,8 +288,10 @@ class PlayerProvider extends ChangeNotifier {
   PlayerProvider.withPlayer(
     Player player, {
     required Future<String> Function(String) resolveUrl,
+    Future<StreamReachabilityResult> Function(String)? probeSocketUrl,
     Player Function()? createSoftwarePlayer,
   })  : _resolveUrl = resolveUrl,
+        _probeSocketUrl = probeSocketUrl ?? StreamReachability.probeSocketUrl,
         _createTestSoftwarePlayer = createSoftwarePlayer {
     _mediaKitPlayer = player;
     _setupMediaKitListeners(player);
@@ -573,6 +585,13 @@ class PlayerProvider extends ChangeNotifier {
     });
     player.stream.error.listen((error) {
       if (!acceptsEvents() || error.isEmpty) return;
+      if (StreamReachability.isStaleForeignHostError(error, _activeStreamUrl)) {
+        ServiceLocator.log.d(
+          '忽略旧流延迟错误 (active=$_activeStreamUrl): $error',
+          tag: 'PlayerProvider',
+        );
+        return;
+      }
       ServiceLocator.log.e('播放器错误: $error', tag: 'PlayerProvider');
       if (AudioTrackSelector.isAudioDecodeError(error)) {
         if (!_userSelectedAudioTrack && !_audioDecodeFallbackAttempted) {
@@ -847,6 +866,7 @@ class PlayerProvider extends ChangeNotifier {
   void _invalidatePlayback() {
     _playbackRequest++;
     _streamRequest = null;
+    _activeStreamUrl = null;
     _retryTimer?.cancel();
     _retryTimer = null;
     _startupTimer?.cancel();
@@ -909,10 +929,36 @@ class PlayerProvider extends ChangeNotifier {
     try {
       final realUrl = await _resolveUrl(url);
       if (!canOpen()) return false;
-      await _pendingStop;
+
+      if (StreamReachability.isSocketStreamUrl(realUrl)) {
+        final reach = await _probeSocketUrl(realUrl);
+        if (!canOpen()) return false;
+        if (!reach.reachable) {
+          ServiceLocator.log.w(
+            '流主机不可达 (${reach.elapsedMs}ms): $realUrl -> ${reach.error}',
+            tag: 'PlayerProvider',
+          );
+          _setError(
+            '无法连接服务器: ${reach.error ?? "网络不可达"}',
+            allowRetry: false,
+          );
+          return false;
+        }
+      }
+
+      await _pendingStop.timeout(
+        const Duration(seconds: 2),
+        onTimeout: () {
+          ServiceLocator.log.w(
+            '停止旧播放超时，继续打开新流',
+            tag: 'PlayerProvider',
+          );
+        },
+      );
       if (!canOpen()) return false;
 
       _streamRequest = request;
+      _activeStreamUrl = realUrl;
       _seekability.reset(
         channel: _currentChannel,
         url: realUrl,
@@ -925,6 +971,8 @@ class PlayerProvider extends ChangeNotifier {
         } catch (_) {}
         if (!canOpen()) return false;
       }
+      await StreamReachability.configureMpvDemuxerOptions(player, realUrl);
+      if (!canOpen()) return false;
       await player.open(_createMedia(realUrl));
       if (!canOpen()) return false;
       unawaited(_refreshMpvSeekability(player, request));
@@ -1077,7 +1125,10 @@ class PlayerProvider extends ChangeNotifier {
     _requestedUrl = null;
     _seekability.reset();
     if (!silent) notifyListeners();
-    await _pendingStop;
+    await _pendingStop.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () {},
+    );
   }
 
   void seek(Duration position) {

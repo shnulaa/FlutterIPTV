@@ -157,7 +157,7 @@ object RedirectResolver {
         }
 
         val scheme = extractScheme(cleanUrl)
-        if (scheme == "rtsp" || scheme == "rtmp") {
+        if (scheme == "rtsp" || scheme == "rtsps" || scheme == "rtmp" || scheme == "rtmps") {
             return probeSocketStream(cleanUrl, scheme, startTime)
         }
         if (scheme == "udp" || scheme == "rtp" || scheme == "file" || scheme == "content") {
@@ -275,17 +275,86 @@ object RedirectResolver {
         return ProbeResult(false, currentUrl, 0, System.currentTimeMillis() - startTime, "Too many redirects")
     }
 
-    private fun probeSocketStream(url: String, scheme: String, startTime: Long): ProbeResult {
-        return try {
+    fun isSocketStreamProtocol(url: String): Boolean {
+        val scheme = extractScheme(TvPlayerCore.parseStreamUrl(url).url)
+        return scheme == "rtsp" || scheme == "rtsps" || scheme == "rtmp" || scheme == "rtmps"
+    }
+
+    fun checkSocketReachable(
+        rawUrl: String,
+        timeoutMs: Int = SOCKET_PROBE_TIMEOUT_MS
+    ): ProbeResult {
+        val startTime = System.currentTimeMillis()
+        val cleanUrl = TvPlayerCore.parseStreamUrl(rawUrl).url
+        if (cleanUrl.isEmpty()) {
+            return ProbeResult(false, "", 0, 0L, "Empty URL")
+        }
+        val scheme = extractScheme(cleanUrl)
+        return probeSocketStream(cleanUrl, scheme, startTime, timeoutMs)
+    }
+
+    private fun extractSocketHostPort(url: String, scheme: String): Pair<String, Int>? {
+        val defaultPort = when (scheme) {
+            "rtmp" -> 1935
+            "rtmps" -> 443
+            "rtsps" -> 322
+            else -> 554
+        }
+        try {
             val uri = java.net.URI(url)
             val host = uri.host
-            if (host.isNullOrBlank()) {
-                return ProbeResult(false, url, 0, System.currentTimeMillis() - startTime, "Invalid host")
+            if (!host.isNullOrBlank()) {
+                val port = if (uri.port > 0) uri.port else defaultPort
+                return host to port
             }
-            val defaultPort = if (scheme == "rtmp") 1935 else 554
-            val port = if (uri.port > 0) uri.port else defaultPort
+        } catch (_: Exception) {
+        }
+
+        val schemeIdx = url.indexOf("://")
+        if (schemeIdx < 0) return null
+        val afterScheme = url.substring(schemeIdx + 3)
+        val authority = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+        if (authority.isEmpty()) return null
+        val hostPort = authority.substringAfterLast('@')
+        if (hostPort.isEmpty()) return null
+
+        return if (hostPort.startsWith("[")) {
+            val closeIdx = hostPort.indexOf(']')
+            if (closeIdx <= 1) return null
+            val host = hostPort.substring(1, closeIdx)
+            val port = if (closeIdx + 1 < hostPort.length && hostPort[closeIdx + 1] == ':') {
+                hostPort.substring(closeIdx + 2).toIntOrNull()?.takeIf { it > 0 } ?: defaultPort
+            } else {
+                defaultPort
+            }
+            host to port
+        } else {
+            val colonIdx = hostPort.lastIndexOf(':')
+            if (colonIdx > 0) {
+                val parsedPort = hostPort.substring(colonIdx + 1).toIntOrNull()
+                if (parsedPort != null && parsedPort > 0) {
+                    hostPort.substring(0, colonIdx) to parsedPort
+                } else {
+                    hostPort to defaultPort
+                }
+            } else {
+                hostPort to defaultPort
+            }
+        }
+    }
+
+    private fun probeSocketStream(
+        url: String,
+        scheme: String,
+        startTime: Long,
+        timeoutMs: Int = SOCKET_PROBE_TIMEOUT_MS
+    ): ProbeResult {
+        return try {
+            val endpoint = extractSocketHostPort(url, scheme)
+                ?: return ProbeResult(false, url, 0, System.currentTimeMillis() - startTime, "Invalid host")
+            val (host, port) = endpoint
             Socket().use { socket ->
-                socket.connect(InetSocketAddress(host, port), SOCKET_PROBE_TIMEOUT_MS)
+                socket.connect(InetSocketAddress(host, port), timeoutMs)
             }
             ProbeResult(true, url, 200, System.currentTimeMillis() - startTime, "TCP OK")
         } catch (e: Exception) {

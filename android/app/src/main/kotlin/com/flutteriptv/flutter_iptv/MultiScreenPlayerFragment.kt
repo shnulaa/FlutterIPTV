@@ -606,7 +606,8 @@ class MultiScreenPlayerFragment : Fragment() {
         screenIndex: Int,
         reason: String,
         error: PlaybackException?,
-        isTransient: Boolean
+        isTransient: Boolean,
+        allowRetry: Boolean = true
     ) {
         val state = screenStates[screenIndex]
         if (state.channelIndex < 0) return
@@ -650,6 +651,7 @@ class MultiScreenPlayerFragment : Fragment() {
         }
 
         val maxRetries = when {
+            !allowRetry -> 0
             !hasMulti -> MAX_RETRIES_SINGLE
             !isTransient || state.isAutoSwitching -> 0
             else -> 1
@@ -678,6 +680,9 @@ class MultiScreenPlayerFragment : Fragment() {
         }
 
         if (!hasMulti) {
+            cancelBufferingTimeout(screenIndex)
+            players[screenIndex]?.stop()
+            players[screenIndex]?.clearMediaItems()
             state.isLoading = false
             state.hasError = true
             updateScreenOverlay(screenIndex)
@@ -836,7 +841,7 @@ class MultiScreenPlayerFragment : Fragment() {
             autoSelectedAudioGenerations[screenIndex] = -1L
             TvPlayerCore.clearAudioTrackOverrides(exoPlayer)
 
-            if (parsed.headers.isNotEmpty() || parsed.userAgent != userAgent) {
+            if (TvPlayerCore.isRtspUrl(resolvedUrl) || parsed.headers.isNotEmpty() || parsed.userAgent != userAgent) {
                 val mediaSource = TvPlayerCore.createMediaSource(
                     context = ctx,
                     resolvedUrl = resolvedUrl,
@@ -865,6 +870,33 @@ class MultiScreenPlayerFragment : Fragment() {
                 useCache = !forceFreshRedirect,
                 userAgent = parsed.userAgent
             )
+            if (expectedGeneration != screenGenerations[screenIndex]) return@execute
+
+            if (RedirectResolver.isSocketStreamProtocol(resolved.url)) {
+                val reach = RedirectResolver.checkSocketReachable(resolved.url)
+                if (expectedGeneration != screenGenerations[screenIndex]) return@execute
+                if (!reach.available) {
+                    NativeLogger.w(
+                        TAG,
+                        "屏幕 $screenIndex 流主机不可达 (${reach.reason}, ${reach.latencyMs}ms): ${resolved.url}"
+                    )
+                    activity?.runOnUiThread {
+                        if (expectedGeneration != screenGenerations[screenIndex] || !isAdded || view == null) {
+                            return@runOnUiThread
+                        }
+                        cancelBufferingTimeout(screenIndex)
+                        handleScreenFailure(
+                            screenIndex = screenIndex,
+                            reason = "无法连接服务器 (${reach.reason})",
+                            error = null,
+                            isTransient = false,
+                            allowRetry = false
+                        )
+                    }
+                    return@execute
+                }
+            }
+
             val effectiveMimeType = preResolvedMimeType ?: resolved.mimeType
             activity?.runOnUiThread {
                 startOnMainThread(resolved.url, effectiveMimeType)
