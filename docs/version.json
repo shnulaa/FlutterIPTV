@@ -1,23 +1,23 @@
 {
-  "version": "1.5.45",
-  "build": 205,
-  "releaseDate": "2026-12-12",
+  "version": "1.5.46",
+  "build": 206,
+  "releaseDate": "2026-12-13",
   "assets": {
-    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.45/flutteriptv-Windows-x64-Setup.exe",
+    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.46/flutteriptv-Windows-x64-Setup.exe",
     "android_mobile": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.45/flutteriptv-Android-Mobile-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.45/flutteriptv-Android-Mobile-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.45/flutteriptv-Android-Mobile-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.46/flutteriptv-Android-Mobile-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.46/flutteriptv-Android-Mobile-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.46/flutteriptv-Android-Mobile-x86_64.apk"
     },
     "android_tv": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.45/flutteriptv-AndroidTV-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.45/flutteriptv-AndroidTV-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.45/flutteriptv-AndroidTV-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.46/flutteriptv-AndroidTV-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.46/flutteriptv-AndroidTV-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.46/flutteriptv-AndroidTV-x86_64.apk"
     }
   },
   "changelog": {
-    "zh": "- 修复 Windows / 手机端开启「音量平衡」时因 media_kit 精简版 libmpv 缺少 lavfi 音频滤镜导致报错「Audio filter initialized failed」的问题。\n- Windows 端改用原生 WASAPI 进程级实时音频峰值监测（IAudioMeterInformation）+ 闭环自动增益控制（AGC）实现声音平衡，同时将 libmpv volume-max 提升至 300 释放音量增益空间，暂停/空闲自动停表 0 占用。\n- Android 手机端改用系统原生 DynamicsProcessing（API 28+ 动态压缩与峰值限幅器）实现声音平衡，Android TV 端继续使用 ExoPlayer 原生 PCM 响度平衡处理器。",
-    "en": "- Fixed 'Audio filter initialized failed' error when enabling Volume Normalization on Windows and Android Mobile (media_kit's stripped libmpv omits FFmpeg lavfi audio filters).\n- Windows now uses native WASAPI per-process real-time peak metering (IAudioMeterInformation) with closed-loop AGC and raised libmpv volume-max to 300, with zero polling when paused/idle.\n- Android Mobile now uses native Android DynamicsProcessing (API 28+ MBC compressor + limiter), while Android TV uses ExoPlayer's native PCM loudness normalizer."
+    "zh": "- 去除 Android TV 端频道列表与搜索结果频道卡片上的回看/节目单图标，界面与 TV 首页保持简洁一致（播放页快捷菜单与遥控器节目单入口保留）。",
+    "en": "- Removed the programme guide / replay shortcut icon from Android TV channel list and search result channel cards to match the cleaner TV home screen layout (in-player quick menu and remote guide shortcuts remain available)."
   },
   "minVersion": "1.0.0"
 }
