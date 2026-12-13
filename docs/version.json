@@ -1,23 +1,23 @@
 {
-  "version": "1.5.46",
-  "build": 206,
+  "version": "1.5.47",
+  "build": 207,
   "releaseDate": "2026-12-13",
   "assets": {
-    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.46/flutteriptv-Windows-x64-Setup.exe",
+    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.47/flutteriptv-Windows-x64-Setup.exe",
     "android_mobile": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.46/flutteriptv-Android-Mobile-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.46/flutteriptv-Android-Mobile-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.46/flutteriptv-Android-Mobile-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.47/flutteriptv-Android-Mobile-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.47/flutteriptv-Android-Mobile-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.47/flutteriptv-Android-Mobile-x86_64.apk"
     },
     "android_tv": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.46/flutteriptv-AndroidTV-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.46/flutteriptv-AndroidTV-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.46/flutteriptv-AndroidTV-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.47/flutteriptv-AndroidTV-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.47/flutteriptv-AndroidTV-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.47/flutteriptv-AndroidTV-x86_64.apk"
     }
   },
   "changelog": {
-    "zh": "- 去除 Android TV 端频道列表与搜索结果频道卡片上的回看/节目单图标，界面与 TV 首页保持简洁一致（播放页快捷菜单与遥控器节目单入口保留）。",
-    "en": "- Removed the programme guide / replay shortcut icon from Android TV channel list and search result channel cards to match the cleaner TV home screen layout (in-player quick menu and remote guide shortcuts remain available)."
+    "zh": "- 修复 RTSP/RTMP 监控或内网源不可达时阻塞播放器线程、导致后续切台无法播放的问题（Android TV 端为 RtspMediaSource 增设 3 秒连接超时 SocketFactory 与 2.5 秒后台 TCP 预检，Windows/手机端增加 TCP 预检、libmpv RTSP 超时及旧流延迟错误过滤）。",
+    "en": "- Fixed an issue where opening unreachable RTSP/RTMP LAN camera streams blocked player internals and prevented subsequent channels from playing (added a 3s connect-timeout SocketFactory + 2.5s background TCP reachability pre-check on Android TV, and TCP pre-check, libmpv RTSP timeout, and stale foreign-host error filtering on Windows/Mobile)."
   },
   "minVersion": "1.0.0"
 }
