@@ -746,6 +746,7 @@ class _SearchScreenState extends State<SearchScreen> {
                     currentProgram: currentProgram?.title,
                     nextProgram: nextProgram?.title,
                     isFavorite: isFavorite,
+                    showGuideShortcut: !PlatformDetector.isTV,
                     autofocus: index == 0 && PlatformDetector.useDPadNavigation,
                     onFavoriteToggle: () {
                       context.read<FavoritesProvider>().toggleFavorite(channel);
