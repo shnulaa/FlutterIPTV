@@ -1165,6 +1165,7 @@ class _ChannelsScreenState extends State<ChannelsScreen> with ThrottledStateMixi
                             nextProgram: nextProgram?.title,
                             isFavorite: isFavorite,
                             isUnavailable: isUnavailable,
+                            showGuideShortcut: !PlatformDetector.isTV,
                             autofocus: index == 0,
                             focusNode: PlatformDetector.isTV &&
                                     index < _channelFocusNodes.length
