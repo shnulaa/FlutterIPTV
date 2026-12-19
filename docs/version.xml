@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<update>
+  <version>1.5.48</version>
+  <build>208</build>
+  <releaseDate>2026-12-13</releaseDate>
+  <assets>
+    <windows>https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.48/flutteriptv-Windows-x64-Setup.exe</windows>
+    <android_mobile>
+      <arm64-v8a>https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.48/flutteriptv-Android-Mobile-arm64-v8a.apk</arm64-v8a>
+      <armeabi-v7a>https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.48/flutteriptv-Android-Mobile-armeabi-v7a.apk</armeabi-v7a>
+      <x86_64>https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.48/flutteriptv-Android-Mobile-x86_64.apk</x86_64>
+    </android_mobile>
+    <android_tv>
+      <arm64-v8a>https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.48/flutteriptv-AndroidTV-arm64-v8a.apk</arm64-v8a>
+      <armeabi-v7a>https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.48/flutteriptv-AndroidTV-armeabi-v7a.apk</armeabi-v7a>
+      <x86_64>https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.48/flutteriptv-AndroidTV-x86_64.apk</x86_64>
+    </android_tv>
+  </assets>
+  <changelog>
+    <zh>- 优化 Windows 单屏和多屏的 4K 播放。DXVA2 不可用时自动尝试 D3D11VA，减少 CPU 占用、显存回拷和掉帧。
+- 减少播放进度引起的界面刷新。播放信息现在会显示实际使用的解码方式和视频输出。</zh>
+    <en>- Improved 4K playback on Windows in single and split-screen modes. When DXVA2 is unavailable, the player tries D3D11VA to reduce CPU usage, video frame copies and dropped frames.
+- Reduced UI refreshes during playback. Playback information now shows the active decoder and video output.</en>
+  </changelog>
+  <minVersion>1.0.0</minVersion>
+</update>
