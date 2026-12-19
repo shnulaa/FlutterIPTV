@@ -2,6 +2,7 @@ package com.flutteriptv.flutter_iptv
 
 import android.content.Context
 import android.media.audiofx.LoudnessEnhancer
+import android.os.Handler
 import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -17,6 +18,7 @@ import androidx.media3.exoplayer.DefaultLivePlaybackSpeedControl
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
@@ -25,6 +27,8 @@ import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import java.io.IOException
@@ -274,15 +278,44 @@ object TvPlayerCore {
      * MP2/AC3/EAC3/DTS audio while MediaCodec handles hardware video), or software-first
      * when the user explicitly selects software decoding mode.
      */
-    fun createRenderersFactory(
+    internal fun createRenderersFactory(
         context: Context,
         decodingMode: String = "auto",
         allowSoftwareFallback: Boolean = true,
-        audioProcessor: AudioProcessor? = null
+        audioProcessor: AudioProcessor? = null,
+        decoderPool: MultiScreenDecoderPool? = null
     ): DefaultRenderersFactory {
         val normalizedMode = decodingMode.lowercase()
         val factory = if (audioProcessor != null) {
             object : DefaultRenderersFactory(context) {
+                override fun buildVideoRenderers(
+                    context: Context,
+                    extensionRendererMode: Int,
+                    mediaCodecSelector: MediaCodecSelector,
+                    enableDecoderFallback: Boolean,
+                    eventHandler: Handler,
+                    eventListener: VideoRendererEventListener,
+                    allowedVideoJoiningTimeMs: Long,
+                    out: ArrayList<Renderer>
+                ) {
+                    if (decoderPool == null) {
+                        super.buildVideoRenderers(
+                            context, extensionRendererMode, mediaCodecSelector, enableDecoderFallback,
+                            eventHandler, eventListener, allowedVideoJoiningTimeMs, out
+                        )
+                        return
+                    }
+                    val builder = MediaCodecVideoRenderer.Builder(context)
+                        .setCodecAdapterFactory(codecAdapterFactory)
+                        .setMediaCodecSelector(mediaCodecSelector)
+                        .setAllowedJoiningTimeMs(allowedVideoJoiningTimeMs)
+                        .setEnableDecoderFallback(enableDecoderFallback)
+                        .setEventHandler(eventHandler)
+                        .setEventListener(eventListener)
+                        .setMaxDroppedFramesToNotify(50)
+                    out.add(MultiScreenVideoRenderer(builder, decoderPool))
+                }
+
                 override fun buildAudioSink(
                     context: Context,
                     enableFloatOutput: Boolean,
@@ -345,7 +378,13 @@ object TvPlayerCore {
         // Cap sample buffer bytes so ultra-high-bitrate 4K 50fps streams (~38 Mbps)
         // never exhaust Java heap on 2GB Android TVs while keeping ample headroom.
         val targetBufferBytes = if (isMultiScreen) {
-            24 * 1024 * 1024
+            // Share at most a quarter of the heap across all four sample queues.
+            val perScreenMiB = when (bufferStrength) {
+                "stable" -> 24
+                "balanced" -> 16
+                else -> 12
+            }
+            minOf(Runtime.getRuntime().maxMemory() / 16, perScreenMiB * 1024L * 1024).toInt()
         } else {
             when (bufferStrength) {
                 "balanced" -> 80 * 1024 * 1024
@@ -363,17 +402,19 @@ object TvPlayerCore {
 
     fun createTrackSelector(context: Context, isMultiScreen: Boolean): DefaultTrackSelector {
         val trackSelector = DefaultTrackSelector(context)
-        if (isMultiScreen) {
-            // Limit multi-screen adaptive variants to 720p / 4.5Mbps to reduce TV hardware decoder contention,
-            // while allowing fallback to higher variants if no lower variant exists.
-            val params = trackSelector.buildUponParameters()
-                .setMaxVideoSize(1280, 720)
-                .setMaxVideoBitrate(4_500_000)
-                .setExceedVideoConstraintsIfNecessary(true)
-                .build()
-            trackSelector.setParameters(params)
-        }
+        if (isMultiScreen) configureMultiScreenVideo(trackSelector, software = false)
         return trackSelector
+    }
+
+    // Choose a lower variant on CPU-decoded tiles, keeping fixed-quality streams playable.
+    fun configureMultiScreenVideo(trackSelector: DefaultTrackSelector, software: Boolean) {
+        val params = trackSelector.buildUponParameters()
+            .setMaxVideoSize(if (software) 960 else 1280, if (software) 576 else 720)
+            .setMaxVideoFrameRate(30)
+            .setMaxVideoBitrate(if (software) 2_500_000 else 4_500_000)
+            .setExceedVideoConstraintsIfNecessary(true)
+            .build()
+        trackSelector.setParameters(params)
     }
 
     fun createLivePlaybackSpeedControl(): DefaultLivePlaybackSpeedControl {
@@ -506,11 +547,11 @@ object TvPlayerCore {
             ?.takeIf { audioFormatQualityScore(it.format) > 0 }
     }
 
-    fun clearAudioTrackOverrides(player: ExoPlayer) {
+    fun clearAudioTrackOverrides(player: ExoPlayer, disabled: Boolean = false) {
         val params = player.trackSelectionParameters
             .buildUpon()
             .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, disabled)
             .build()
         player.trackSelectionParameters = params
     }

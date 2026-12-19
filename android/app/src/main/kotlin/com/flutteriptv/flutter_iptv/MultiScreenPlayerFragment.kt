@@ -18,14 +18,18 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.fragment.app.Fragment
+import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -46,6 +50,8 @@ class MultiScreenPlayerFragment : Fragment() {
     private val TAG = "MultiScreenPlayer"
 
     private val players = arrayOfNulls<ExoPlayer>(4)
+    private val decoderPool = MultiScreenDecoderPool(players.size)
+    private val videoDecoders = arrayOfNulls<String>(players.size)
     private val playerViews = arrayOfNulls<PlayerView>(4)
     private val screenContainers = arrayOfNulls<View>(4)
     private val overlays = arrayOfNulls<View>(4)
@@ -80,6 +86,7 @@ class MultiScreenPlayerFragment : Fragment() {
     private val MAX_RETRIES_SINGLE = 2
     private val BUFFERING_TIMEOUT_MS = 12_000L
     private val STABILITY_CONFIRM_MS = 3_000L
+    private val RESTORE_INTERVAL_MS = 1_500L
 
     private var focusedScreenIndex = 0
     private var activeScreenIndex = 0
@@ -267,10 +274,6 @@ class MultiScreenPlayerFragment : Fragment() {
 
         initViews(view)
 
-        for (i in 0..3) {
-            initializePlayer(i)
-        }
-
         view.isFocusableInTouchMode = true
         view.requestFocus()
         view.setOnKeyListener { _, keyCode, event ->
@@ -284,24 +287,30 @@ class MultiScreenPlayerFragment : Fragment() {
         if (restoreActiveIndex >= 0 && restoreScreenStates != null) {
             activeScreenIndex = restoreActiveIndex.coerceIn(0, 3)
             focusedScreenIndex = restoreFocusedIndex.coerceIn(0, 3)
-            for (i in 0..3) {
+            // Reserve the first hardware slot for the active channel. Avoid
+            // briefly starting its old stream when returning from single view.
+            var delayMs = 0L
+            for (i in players.indices.sortedBy { it != activeScreenIndex }) {
+                if (i == activeScreenIndex && overrideActiveWithInitial &&
+                    initialChannelIndex in channelUrls.indices
+                ) {
+                    resumeScreens[i] = initialChannelIndex to initialSourceIndex
+                    playChannelOnScreen(i, initialChannelIndex, initialSourceIndex,
+                        explicitSource = initialSourceIndex > 0)
+                    delayMs += RESTORE_INTERVAL_MS
+                    continue
+                }
                 val stateData = restoreScreenStates?.getOrNull(i)
                 if (stateData != null && stateData.size >= 3) {
                     val channelIndex = stateData[0].toIntOrNull() ?: -1
                     val sourceIndex = if (stateData.size >= 4) stateData[3].toIntOrNull() ?: 0 else 0
                     if (channelIndex in channelUrls.indices) {
                         resumeScreens[i] = channelIndex to sourceIndex
-                        playChannelOnScreen(i, channelIndex, sourceIndex, explicitSource = sourceIndex > 0)
+                        playChannelOnScreen(i, channelIndex, sourceIndex,
+                            explicitSource = sourceIndex > 0, startDelayMs = delayMs)
+                        delayMs += RESTORE_INTERVAL_MS
                     }
                 }
-            }
-            if (overrideActiveWithInitial && initialChannelIndex in channelUrls.indices) {
-                playChannelOnScreen(
-                    activeScreenIndex,
-                    initialChannelIndex,
-                    initialSourceIndex,
-                    explicitSource = initialSourceIndex > 0
-                )
             }
             applyAudioToAllScreens()
         } else {
@@ -378,8 +387,23 @@ class MultiScreenPlayerFragment : Fragment() {
             context = ctx,
             decodingMode = decodingMode,
             allowSoftwareFallback = allowSoftwareFallback,
-            audioProcessor = loudnessNormalizers[index]
+            audioProcessor = loudnessNormalizers[index],
+            decoderPool = decoderPool
         )
+        // Auto mode assigns the initial decoder by available capacity. Keep
+        // explicit software and hardware-only choices intact.
+        if (decodingMode == "auto" || (decodingMode == "hardware" && allowSoftwareFallback)) {
+            renderersFactory.setMediaCodecSelector(MediaCodecSelector { mime, secure, tunnel ->
+                val codecs = MediaCodecUtil.getDecoderInfos(mime, secure, tunnel)
+                if (!MimeTypes.isVideo(mime) || secure || tunnel) return@MediaCodecSelector codecs
+                val hardware = codecs.firstOrNull { it.hardwareAccelerated }
+                if (decoderPool.preferSoftware(index, hardware?.maxSupportedInstances ?: -1)) {
+                    codecs.filter { it.softwareOnly }.ifEmpty { codecs }
+                } else {
+                    codecs
+                }
+            })
+        }
         val loadControl = TvPlayerCore.createLoadControl(bufferStrength, isMultiScreen = true)
         val trackSelector = TvPlayerCore.createTrackSelector(ctx, isMultiScreen = true)
         val mediaSourceFactory = TvPlayerCore.createMediaSourceFactory(ctx, userAgent)
@@ -396,7 +420,6 @@ class MultiScreenPlayerFragment : Fragment() {
                 playerViews[index]?.player = exoPlayer
                 exoPlayer.playWhenReady = true
                 exoPlayer.repeatMode = Player.REPEAT_MODE_OFF
-                applyAudioToScreen(index)
 
                 exoPlayer.addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(playbackState: Int) {
@@ -449,12 +472,14 @@ class MultiScreenPlayerFragment : Fragment() {
                     }
 
                     override fun onVideoSizeChanged(videoSize: VideoSize) {
+                        decoderPool.setVideoSize(index, videoSize.width, videoSize.height)
                         screenStates[index].videoWidth = videoSize.width
                         screenStates[index].videoHeight = videoSize.height
                         updateScreenOverlay(index)
                     }
 
                     override fun onTracksChanged(tracks: Tracks) {
+                        if (index != activeScreenIndex) return
                         val generation = screenGenerations[index]
                         if (autoSelectedAudioGenerations[index] != generation) {
                             val preferred = TvPlayerCore.findPreferredHealthyAudioTrack(tracks)
@@ -467,9 +492,11 @@ class MultiScreenPlayerFragment : Fragment() {
                     }
 
                     override fun onPlayerError(error: PlaybackException) {
+                        if (players[index] !== exoPlayer) return
                         NativeLogger.e(TAG, "屏幕 $index 播放器错误: ${error.message}, 错误码: ${error.errorCode}", error)
                         cancelBufferingTimeout(index)
                         cancelStabilityConfirmation(index)
+                        if (retryVideoDecoder(index, error)) return
                         handleScreenFailure(
                             screenIndex = index,
                             reason = error.message ?: "Error ${error.errorCode}",
@@ -480,6 +507,20 @@ class MultiScreenPlayerFragment : Fragment() {
                 })
 
                 exoPlayer.addAnalyticsListener(object : AnalyticsListener {
+                    override fun onVideoDecoderInitialized(
+                        eventTime: AnalyticsListener.EventTime,
+                        decoderName: String,
+                        initializedTimestampMs: Long,
+                        initializationDurationMs: Long
+                    ) {
+                        if (players[index] !== exoPlayer) return
+                        videoDecoders[index] = decoderName
+                        TvPlayerCore.configureMultiScreenVideo(
+                            trackSelector, software = !TvPlayerCore.isHardwareDecoderName(decoderName)
+                        )
+                        NativeLogger.i(TAG, "屏幕 $index 视频解码器 $decoderName")
+                    }
+
                     override fun onAudioSessionIdChanged(
                         eventTime: AnalyticsListener.EventTime,
                         audioSessionId: Int
@@ -488,6 +529,30 @@ class MultiScreenPlayerFragment : Fragment() {
                     }
                 })
             }
+        applyAudioToScreen(index)
+    }
+
+    // A codec may initialize successfully and then fail when allocating output
+    // buffers. Media3's initialization fallback does not cover that failure.
+    private fun retryVideoDecoder(index: Int, error: PlaybackException): Boolean {
+        if (!allowSoftwareFallback || decodingMode == "software") return false
+        if (error.errorCode != PlaybackException.ERROR_CODE_DECODER_INIT_FAILED &&
+            error.errorCode != PlaybackException.ERROR_CODE_DECODING_FAILED
+        ) return false
+        val mime = (error as? ExoPlaybackException)?.rendererFormat?.sampleMimeType ?: return false
+        if (!MimeTypes.isVideo(mime)) return false
+        val state = screenStates[index]
+        if (state.channelIndex < 0 || state.resolvedUrl.isEmpty()) return false
+        if (videoDecoders[index]?.let { !TvPlayerCore.isHardwareDecoderName(it) } == true) return false
+        if (!decoderPool.retryInSoftware(index)) return false
+        val generation = screenGenerations[index]
+        NativeLogger.w(TAG, "屏幕 $index 视频解码资源不足，使用软解重试当前源")
+        handler.post {
+            if (!isAdded || view == null || generation != screenGenerations[index]) return@post
+            playUrlOnScreen(index, state.channelUrl, generation,
+                preResolvedUrl = state.resolvedUrl, preResolvedMimeType = state.mimeType)
+        }
+        return true
     }
 
     private fun isFatalSourceError(error: PlaybackException?): Boolean {
@@ -510,8 +575,15 @@ class MultiScreenPlayerFragment : Fragment() {
         if (index !in 0..3) return
         val muted = index != activeScreenIndex
         loudnessNormalizers[index].enabled = volumeNormalization && !muted
+        val player = players[index] ?: return
+        val params = player.trackSelectionParameters
+        if (params.disabledTrackTypes.contains(C.TRACK_TYPE_AUDIO) != muted) {
+            player.trackSelectionParameters = params.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, muted)
+                .build()
+        }
         volumeBoostControllers[index].apply(
-            player = players[index],
+            player = player,
             baseVolume = baseVolume,
             boostDb = volumeBoostDb,
             muted = muted
@@ -680,12 +752,7 @@ class MultiScreenPlayerFragment : Fragment() {
         }
 
         if (!hasMulti) {
-            cancelBufferingTimeout(screenIndex)
-            players[screenIndex]?.stop()
-            players[screenIndex]?.clearMediaItems()
-            state.isLoading = false
-            state.hasError = true
-            updateScreenOverlay(screenIndex)
+            finishScreenFailure(screenIndex)
             return
         }
 
@@ -702,9 +769,7 @@ class MultiScreenPlayerFragment : Fragment() {
 
         if (candidates.isEmpty()) {
             NativeLogger.e(TAG, "屏幕 $screenIndex 所有 ${sources.size} 个源均不可用")
-            state.isLoading = false
-            state.hasError = true
-            updateScreenOverlay(screenIndex)
+            finishScreenFailure(screenIndex)
             return
         }
 
@@ -755,19 +820,29 @@ class MultiScreenPlayerFragment : Fragment() {
                         preResolvedMimeType = probeResult.mimeType
                     )
                 } else {
-                    state.isLoading = false
-                    state.hasError = true
-                    updateScreenOverlay(screenIndex)
+                    finishScreenFailure(screenIndex)
                 }
             }
         }
+    }
+
+    private fun finishScreenFailure(index: Int) {
+        cancelScreenTimers(index)
+        players[index]?.stop()
+        players[index]?.clearMediaItems()
+        decoderPool.release(index)
+        videoDecoders[index] = null
+        screenStates[index].isLoading = false
+        screenStates[index].hasError = true
+        updateScreenOverlay(index)
     }
 
     private fun playChannelOnScreen(
         screenIndex: Int,
         channelIndex: Int,
         sourceIndex: Int = 0,
-        explicitSource: Boolean = false
+        explicitSource: Boolean = false,
+        startDelayMs: Long = 0L
     ) {
         if (screenIndex !in 0..3) return
         if (channelIndex !in channelUrls.indices) return
@@ -796,6 +871,8 @@ class MultiScreenPlayerFragment : Fragment() {
 
         val url = if (sources.isNotEmpty()) sources[targetSourceIndex] else channelUrls[channelIndex]
 
+        decoderPool.begin(screenIndex)
+        if (players[screenIndex] == null) initializePlayer(screenIndex)
         screenStates[screenIndex].apply {
             this.channelIndex = channelIndex
             this.channelName = name
@@ -813,7 +890,17 @@ class MultiScreenPlayerFragment : Fragment() {
         }
 
         updateScreenOverlay(screenIndex)
-        playUrlOnScreen(screenIndex, url, expectedGeneration = generation)
+        if (startDelayMs == 0L) {
+            playUrlOnScreen(screenIndex, url, expectedGeneration = generation)
+        } else {
+            // Some TVs reject even the second hardware decoder when all four
+            // codecs allocate surfaces concurrently during restore.
+            handler.postDelayed({
+                if (!hasPausedOnce && screenGenerations[screenIndex] == generation) {
+                    playUrlOnScreen(screenIndex, url, expectedGeneration = generation)
+                }
+            }, startDelayMs)
+        }
     }
 
     private fun playUrlOnScreen(
@@ -839,7 +926,8 @@ class MultiScreenPlayerFragment : Fragment() {
             screenStates[screenIndex].resolvedUrl = resolvedUrl
             screenStates[screenIndex].mimeType = mimeType
             autoSelectedAudioGenerations[screenIndex] = -1L
-            TvPlayerCore.clearAudioTrackOverrides(exoPlayer)
+            videoDecoders[screenIndex] = null
+            TvPlayerCore.clearAudioTrackOverrides(exoPlayer, disabled = screenIndex != activeScreenIndex)
 
             if (TvPlayerCore.isRtspUrl(resolvedUrl) || parsed.headers.isNotEmpty() || parsed.userAgent != userAgent) {
                 val mediaSource = TvPlayerCore.createMediaSource(
@@ -911,8 +999,7 @@ class MultiScreenPlayerFragment : Fragment() {
         cancelScreenTimers(screenIndex)
         triedSourcesPerScreen[screenIndex].clear()
 
-        players[screenIndex]?.stop()
-        players[screenIndex]?.clearMediaItems()
+        releasePlayer(screenIndex)
 
         screenStates[screenIndex].apply {
             channelIndex = -1
@@ -1344,14 +1431,21 @@ class MultiScreenPlayerFragment : Fragment() {
         assetExecutor?.shutdownNow()
         assetExecutor = null
 
-        for (i in 0..3) {
-            volumeBoostControllers[i].release()
-            playerViews[i]?.player = null
-            players[i]?.release()
-            players[i] = null
-        }
+        // Stop feeding all codecs before waiting for individual releases.
+        players.forEach { it?.stop() }
+        players.indices.forEach(::releasePlayer)
 
         activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun releasePlayer(index: Int) {
+        val player = players[index]
+        players[index] = null
+        volumeBoostControllers[index].release()
+        decoderPool.release(index)
+        videoDecoders[index] = null
+        playerViews[index]?.player = null
+        player?.release()
     }
 
     fun setVolumeBoost(db: Int) {
