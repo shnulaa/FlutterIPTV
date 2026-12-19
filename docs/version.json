@@ -1,23 +1,23 @@
 {
-  "version": "1.5.48",
-  "build": 208,
+  "version": "1.5.49",
+  "build": 209,
   "releaseDate": "2026-12-13",
   "assets": {
-    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.48/flutteriptv-Windows-x64-Setup.exe",
+    "windows": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.49/flutteriptv-Windows-x64-Setup.exe",
     "android_mobile": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.48/flutteriptv-Android-Mobile-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.48/flutteriptv-Android-Mobile-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.48/flutteriptv-Android-Mobile-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.49/flutteriptv-Android-Mobile-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.49/flutteriptv-Android-Mobile-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.49/flutteriptv-Android-Mobile-x86_64.apk"
     },
     "android_tv": {
-      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.48/flutteriptv-AndroidTV-arm64-v8a.apk",
-      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.48/flutteriptv-AndroidTV-armeabi-v7a.apk",
-      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.48/flutteriptv-AndroidTV-x86_64.apk"
+      "arm64-v8a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.49/flutteriptv-AndroidTV-arm64-v8a.apk",
+      "armeabi-v7a": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.49/flutteriptv-AndroidTV-armeabi-v7a.apk",
+      "x86_64": "https://gh-proxy.org/https://github.com/shnulaa/FlutterIPTV/releases/download/v1.5.49/flutteriptv-AndroidTV-x86_64.apk"
     }
   },
   "changelog": {
-    "zh": "- 优化 Windows 单屏和多屏的 4K 播放。DXVA2 不可用时自动尝试 D3D11VA，减少 CPU 占用、显存回拷和掉帧。\n- 减少播放进度引起的界面刷新。播放信息现在会显示实际使用的解码方式和视频输出。",
-    "en": "- Improved 4K playback on Windows in single and split-screen modes. When DXVA2 is unavailable, the player tries D3D11VA to reduce CPU usage, video frame copies and dropped frames.\n- Reduced UI refreshes during playback. Playback information now shows the active decoder and video output."
+    "zh": "- 修复部分 Android TV 多屏播放只能显示两路画面的问题。自动模式按设备硬解能力分配解码器，超出上限的画面使用软解。\n- 恢复分屏时优先启动当前频道，再依次加载其他画面。仅当前频道解码音频，减少资源占用。\n- 多清晰度直播源在软解时优先选择较低清晰度。固定高清源的流畅度仍取决于电视性能。",
+    "en": "- Fixed an issue where some Android TVs could display only two channels in split screen. Auto mode uses software decoding for extra views when hardware decoder slots are full.\n- When restoring split screen, the active channel starts first and the other views load in sequence. Only the active channel decodes audio.\n- Software decoding now favors lower resolutions when a stream offers multiple qualities. Playback of fixed HD streams still depends on TV performance."
   },
   "minVersion": "1.0.0"
 }
