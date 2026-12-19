@@ -57,6 +57,12 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# Keep media_kit's import library, but ship a libmpv 2 runtime with D3D11/EGL.
+if(CMAKE_VS_PLATFORM_NAME STREQUAL "x64")
+  include(cmake/libmpv.cmake)
+  list(REMOVE_ITEM PLUGIN_BUNDLED_LIBRARIES "${CMAKE_BINARY_DIR}/libmpv/libmpv-2.dll")
+  list(APPEND PLUGIN_BUNDLED_LIBRARIES "${IPTV_LIBMPV_DLL}")
+endif()
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can

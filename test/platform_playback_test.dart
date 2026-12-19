@@ -8,6 +8,7 @@ import 'package:flutter_iptv/core/models/channel.dart';
 import 'package:flutter_iptv/core/platform/windows_pip_channel.dart';
 import 'package:flutter_iptv/core/services/service_locator.dart';
 import 'package:flutter_iptv/core/utils/card_size_calculator.dart';
+import 'package:flutter_iptv/core/utils/windows_hwdec.dart';
 import 'package:flutter_iptv/core/widgets/tv_sidebar.dart';
 import 'package:flutter_iptv/core/widgets/window_title_bar.dart';
 import 'package:flutter_iptv/features/channels/providers/channel_provider.dart';
@@ -232,6 +233,44 @@ void main() {
     expect(provider.activeScreen.isSoftwareDecoding, isFalse);
     await provider.clearAllScreens();
   });
+
+  test('Windows tries direct D3D11 surfaces when DXVA2 is unavailable', () {
+    expect(windowsHwdec('dxva2', software: false), 'dxva2,d3d11va');
+    for (final mode in ['auto-safe', 'd3d11va', 'auto-copy']) {
+      expect(windowsHwdec(mode, software: false), mode);
+    }
+    expect(windowsHwdec('unknown', software: false), 'auto-safe');
+    expect(windowsHwdec('dxva2', software: true), 'no');
+  });
+
+  test('Windows tracks precise playback but refreshes the UI on whole seconds',
+      () async {
+    final backend = _FakePlayer(readyOnOpen: false);
+    final provider = PlayerProvider.withPlayer(
+      Player(platformPlayer: backend),
+      resolveUrl: (url) async => url,
+    );
+    addTearDown(provider.dispose);
+    await provider.playChannel(channel(1));
+    var updates = 0;
+    provider.addListener(() => updates++);
+
+    backend.emitPosition(const Duration(milliseconds: 100));
+    await Future<void>.delayed(Duration.zero);
+    expect(provider.state, PlayerState.playing);
+    expect(updates, 1);
+    backend.emitPosition(const Duration(milliseconds: 900));
+    await Future<void>.delayed(Duration.zero);
+    expect(provider.position, const Duration(milliseconds: 900));
+    expect(updates, 1);
+
+    backend.emitPosition(const Duration(seconds: 1));
+    backend.emitDuration(const Duration(seconds: 30));
+    backend.emitDuration(const Duration(milliseconds: 30500));
+    await Future<void>.delayed(Duration.zero);
+    expect(provider.duration, const Duration(milliseconds: 30500));
+    expect(updates, 3);
+  }, skip: !Platform.isWindows);
 
   test('single player waits for media data and retries the active stream',
       () async {

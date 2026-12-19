@@ -14,6 +14,7 @@ import '../../../core/utils/audio_normalizer.dart';
 import '../../../core/utils/audio_track_selector.dart';
 import '../../../core/utils/stream_reachability.dart';
 import '../../../core/utils/stream_seekability_detector.dart';
+import '../../../core/utils/windows_hwdec.dart';
 import '../../settings/providers/settings_provider.dart';
 
 enum PlayerState {
@@ -81,7 +82,6 @@ class PlayerProvider extends ChangeNotifier {
   bool _isSoftwareDecoding = false;
   bool _allowSoftwareFallback = true;
   String _bufferStrength = 'fast';
-  String _windowsHwdecMode = 'auto-safe';
   bool _isDisposed = false;
   String _videoOutput = 'auto';
   String _vo = 'unknown';
@@ -326,7 +326,6 @@ class PlayerProvider extends ChangeNotifier {
     // Load decoding settings (overridden by explicit useSoftwareDecoding)
     final prefs = ServiceLocator.prefs;
     final decodingMode = prefs.getString('decoding_mode') ?? 'auto';
-    _windowsHwdecMode = prefs.getString('windows_hwdec_mode') ?? 'auto-safe';
     _allowSoftwareFallback = prefs.getBool('allow_software_fallback') ?? true;
     _videoOutput = prefs.getString('video_output') ?? 'auto';
     final effectiveSoftware = useSoftwareDecoding || decodingMode == 'software';
@@ -376,36 +375,19 @@ class PlayerProvider extends ChangeNotifier {
       ),
     );
 
-    // 确畾确欢视ｇ爜妯″紡
     String? hwdecMode;
     if (Platform.isAndroid) {
       hwdecMode = effectiveSoftware ? 'no' : 'mediacodec';
     } else if (Platform.isWindows) {
-      if (effectiveSoftware) {
-        hwdecMode = 'no';
-      } else {
-        switch (_windowsHwdecMode) {
-          case 'auto-copy':
-            hwdecMode = 'auto-copy';
-            break;
-          case 'd3d11va':
-            hwdecMode = 'd3d11va';
-            break;
-          case 'dxva2':
-            hwdecMode = 'dxva2';
-            break;
-          case 'auto-safe':
-          default:
-            hwdecMode = 'auto-safe';
-            break;
-        }
-      }
+      hwdecMode = windowsHwdec(
+        prefs.getString('windows_hwdec_mode') ?? 'auto-safe',
+        software: effectiveSoftware,
+      );
     }
 
-    _configuredHwdec = hwdecMode ?? 'default';
+    _configuredHwdec = hwdecMode?.split(',').first ?? 'default';
     ServiceLocator.log.i('硬件解码模式: ${hwdecMode ?? "默认"}', tag: 'PlayerProvider');
-    ServiceLocator.log
-        .i('确欢加犻€? ${!effectiveSoftware}', tag: 'PlayerProvider');
+    ServiceLocator.log.i('硬件加速: ${!effectiveSoftware}', tag: 'PlayerProvider');
 
     VideoControllerConfiguration config = VideoControllerConfiguration(
       hwdec: hwdecMode,
@@ -436,6 +418,12 @@ class PlayerProvider extends ChangeNotifier {
 
     ServiceLocator.log.d('设置播放器监听器', tag: 'PlayerProvider');
 
+    // On Windows, use the active decoder even when diagnostic logging is off.
+    final platform = player.platform;
+    if (Platform.isWindows && platform is NativePlayer) {
+      unawaited(_observeVideoOutput(platform, acceptsEvents));
+    }
+
     // Parse mpv diagnostics only when logging is enabled.
     if (ServiceLocator.log.currentLevel != LogLevel.off) {
       player.stream.log.listen((log) {
@@ -445,36 +433,36 @@ class PlayerProvider extends ChangeNotifier {
         final message = log.text.toLowerCase();
         ServiceLocator.log.d('MPV log: ${log.text}', tag: 'PlayerProvider');
 
-        // // 检测并记录解码信息
+        // 检测并记录解码信息
         if (message.contains('using hardware decoding') ||
             message.contains('hwdec') ||
             message.contains('d3d11va') ||
             message.contains('nvdec') ||
             message.contains('dxva2') ||
             message.contains('qsv')) {
-          ServiceLocator.log.i('使用硬件解码: ${log.text}', tag: 'PlayerProvider');
-          _updateHwdecFromLog(message);
+          ServiceLocator.log.i('硬件解码信息: ${log.text}', tag: 'PlayerProvider');
+          if (!Platform.isWindows) _updateHwdecFromLog(message);
         }
 
-        // // 检测到 GPU 解码
+        // 记录 GPU 设备信息
         if (message.contains('gpu') ||
             message.contains('nvidia') ||
             message.contains('intel') ||
             message.contains('amd') ||
             message.contains('adapter') ||
             message.contains('device')) {
-          ServiceLocator.log.i('使用 GPU 解码: ${log.text}', tag: 'PlayerProvider');
+          ServiceLocator.log.i('GPU 信息: ${log.text}', tag: 'PlayerProvider');
         }
 
-        // // 检测到软件解码
+        // 视频输出设备和解码方式是独立的。
         if (message.contains('vo/gpu') ||
             message.contains('opengl') ||
             message.contains('d3d11') ||
             message.contains('vulkan') ||
             message.contains('video output') ||
             message.contains('vo:')) {
-          ServiceLocator.log.i('使用软件解码 ${log.text}', tag: 'PlayerProvider');
-          _updateVoFromLog(message);
+          ServiceLocator.log.i('视频输出: ${log.text}', tag: 'PlayerProvider');
+          if (!Platform.isWindows) _updateVoFromLog(message);
         }
 
         // // 检测到解码选项
@@ -483,9 +471,9 @@ class PlayerProvider extends ChangeNotifier {
         }
 
         // 记录错误和警告
-        if (log.level == MPVLogLevel.error) {
+        if (log.level == MPVLogLevel.error.name) {
           ServiceLocator.log.e('MPV错误: ${log.text}', tag: 'PlayerProvider');
-        } else if (log.level == MPVLogLevel.warn) {
+        } else if (log.level == MPVLogLevel.warn.name) {
           ServiceLocator.log.w('MPV警告: ${log.text}', tag: 'PlayerProvider');
         }
         if (previousHwdec != _hwdecMode || previousVo != _vo) {
@@ -503,13 +491,17 @@ class PlayerProvider extends ChangeNotifier {
     player.stream.position.listen((position) {
       if (!acceptsEvents() || position == _position) return;
       final advancing = position > _position;
+      final secondChanged = position.inSeconds != _position.inSeconds;
       _position = position;
-      _syncPlayerState(player);
+      final stateChanged = _syncPlayerState(player);
       if (advancing && isPlaying) {
         _scheduleStablePlayback();
         _scheduleNoVideoFallback(player);
       }
-      notifyListeners();
+      // Keep sub-second timing for playback checks. The UI displays seconds.
+      if (!Platform.isWindows || stateChanged || secondChanged || !isPlaying) {
+        notifyListeners();
+      }
     });
     player.stream.completed.listen((completed) {
       if (completed && acceptsEvents() && _currentChannel?.isLive == true) {
@@ -518,12 +510,15 @@ class PlayerProvider extends ChangeNotifier {
     });
     player.stream.duration.listen((duration) {
       if (!acceptsEvents() || duration == _duration) return;
+      final secondChanged = duration.inSeconds != _duration.inSeconds;
       _duration = duration;
-      _seekability.onDurationChanged(duration);
+      final seekabilityChanged = _seekability.onDurationChanged(duration);
       if (duration > Duration.zero && _seekability.mpvSeekable == null) {
         unawaited(_refreshMpvSeekability(player, _playbackRequest));
       }
-      notifyListeners();
+      if (!Platform.isWindows || secondChanged || seekabilityChanged) {
+        notifyListeners();
+      }
     });
     unawaited(_observeMpvSeekability(player, acceptsEvents));
     player.stream.track.listen((track) {
@@ -629,6 +624,29 @@ class PlayerProvider extends ChangeNotifier {
         notifyListeners();
       }
     });
+  }
+
+  Future<void> _observeVideoOutput(
+    NativePlayer platform,
+    bool Function() acceptsEvents,
+  ) async {
+    for (final property in ['hwdec-current', 'current-vo']) {
+      try {
+        await platform.observeProperty(property, (value) async {
+          if (!acceptsEvents() || value.isEmpty) return;
+          if (property == 'hwdec-current') {
+            if (value == _hwdecMode) return;
+            _hwdecMode = value;
+          } else {
+            if (value == _vo) return;
+            _vo = value;
+          }
+          notifyListeners();
+        });
+      } catch (_) {
+        // Diagnostic properties are optional and cannot block playback.
+      }
+    }
   }
 
   Future<void> _observeMpvSeekability(

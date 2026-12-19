@@ -1129,7 +1129,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                     
                     if (currentIndex >= 0 && _channelScrollController.hasClients) {
                       // 计算滚动位置（每个频道项高 44 像素高）
-                      final itemHeight = 44.0;
+                      const itemHeight = 44.0;
                       final scrollOffset = currentIndex * itemHeight;
                       
                       _channelScrollController.animateTo(
@@ -1683,10 +1683,9 @@ class _PlayerScreenState extends State<PlayerScreen>
       return _buildMultiScreenPlayer();
     }
 
-    return Consumer<PlayerProvider>(
-      builder: (context, provider, _) {
-        // 已熶竴使用敤 media_kit
-        final controller = provider.videoController;
+    return Selector<PlayerProvider, VideoController?>(
+      selector: (_, provider) => provider.videoController,
+      builder: (context, controller, _) {
         if (controller == null) {
           return const SizedBox.expand(
             child: Center(
@@ -2804,7 +2803,7 @@ class _PlayerScreenState extends State<PlayerScreen>
                                 
                                 if (currentIndex >= 0 && _channelScrollController.hasClients) {
                                   // 计算滚动位置（每个频道项高 44 像素高）
-                                  final itemHeight = 44.0;
+                                  const itemHeight = 44.0;
                                   final scrollOffset = currentIndex * itemHeight;
                                   
                                   _channelScrollController.animateTo(

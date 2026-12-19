@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
@@ -11,6 +12,7 @@ import '../../../core/utils/audio_normalizer.dart';
 import '../../../core/utils/audio_track_selector.dart';
 import '../../../core/utils/stream_reachability.dart';
 import '../../../core/utils/stream_seekability_detector.dart';
+import '../../../core/utils/windows_hwdec.dart';
 import '../../settings/providers/settings_provider.dart';
 
 /// 单个屏幕的播放器状态
@@ -429,14 +431,18 @@ class MultiScreenProvider extends ChangeNotifier {
       }
     });
     player.stream.duration.listen((duration) {
-      if (!isCurrentPlayer()) return;
+      if (!isCurrentPlayer() || duration == screen.duration) return;
+      final secondChanged = duration.inSeconds != screen.duration.inSeconds;
       screen.duration = duration;
       final changed = screen.seekability.onDurationChanged(duration);
       if (duration > Duration.zero && screen.seekability.mpvSeekable == null) {
         unawaited(_refreshScreenMpvSeekability(
             index, screen, player, screen._playRequest));
       }
-      if (changed || index == _activeScreenIndex) notifyListeners();
+      if (changed ||
+          (index == _activeScreenIndex && (!Platform.isWindows || secondChanged))) {
+        notifyListeners();
+      }
     });
     unawaited(_observeScreenMpvSeekability(screen, player, isCurrentPlayer));
     player.stream.track.listen((track) {
@@ -574,9 +580,12 @@ class MultiScreenProvider extends ChangeNotifier {
   }
 
   void _recordHistoryIfReady(ScreenPlayerState screen) {
-    if (!screen._pendingHistory || !screen.isPlaying ||
+    if (!screen._pendingHistory ||
+        !screen.isPlaying ||
         (screen.position == Duration.zero &&
-            (screen.videoWidth == 0 || screen.videoHeight == 0))) return;
+            (screen.videoWidth == 0 || screen.videoHeight == 0))) {
+      return;
+    }
     screen._pendingHistory = false;
     final channel = screen.channel!;
     final id = channel.id;
@@ -619,28 +628,12 @@ class MultiScreenProvider extends ChangeNotifier {
     );
     screen.player = player;
 
-    String? hwdecMode;
-    if (effectiveSoftware) {
-      hwdecMode = 'no';
-    } else {
-      switch (_windowsHwdecMode) {
-        case 'auto-copy':
-          hwdecMode = 'auto-copy';
-          break;
-        case 'd3d11va':
-          hwdecMode = 'd3d11va';
-          break;
-        case 'dxva2':
-          hwdecMode = 'dxva2';
-          break;
-        case 'auto-safe':
-        default:
-          hwdecMode = 'auto-safe';
-          break;
-      }
-    }
-
     if (createTestPlayer == null) {
+      final hwdecMode = Platform.isWindows
+          ? windowsHwdec(_windowsHwdecMode, software: effectiveSoftware)
+          : effectiveSoftware
+              ? 'no'
+              : _windowsHwdecMode;
       screen.videoController = VideoController(
         player,
         configuration: VideoControllerConfiguration(
@@ -674,7 +667,9 @@ class MultiScreenProvider extends ChangeNotifier {
     String error,
   ) async {
     if (!_isCurrent(index, screen, request) ||
-        screen._recoveringRequest == request) return;
+        screen._recoveringRequest == request) {
+      return;
+    }
     screen._recoveringRequest = request;
     final channel = screen.channel;
     if (channel == null) return;
